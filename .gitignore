@@ -1,0 +1,8 @@
+*.html
+*.css
+*.png
+*.jpg
+*.c
+*.so
+/xla_gpu_per_fusion_autotune_cache_dir
+/__pycache__
