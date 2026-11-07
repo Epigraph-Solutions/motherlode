@@ -213,8 +213,15 @@ def build_stockpile_lp(
     E0, K = profit.shape[1], len(stockpiles)
     if base is None:
         base = stockpile_base_lp(
-            profit, block_arcs, uses, lower, upper, discount, stockpiles,
-            keep_blocks=keep_blocks, earliest=earliest,
+            profit,
+            block_arcs,
+            uses,
+            lower,
+            upper,
+            discount,
+            stockpiles,
+            keep_blocks=keep_blocks,
+            earliest=earliest,
         )
     elif base.num_destinations != E0 + K or base.num_blocks != nB:
         raise ValueError("base was built for different destinations or blocks")
@@ -322,7 +329,9 @@ def solve_master(lp, part, crossover=False, previous=None, pad=True, **tolerance
         initial = bz.SaddleState(
             primal=primal, dual_ineq=np.r_[dual, np.zeros(m)], dual_eq=None
         )
-    solution = bz.solve_lp(master, initial=initial, pad=pad, crossover=crossover, **tolerance)
+    solution = bz.solve_lp(
+        master, initial=initial, pad=pad, crossover=crossover, **tolerance
+    )
     primal = solution.primal
     lam, u = primal[:num_groups], np.clip(primal[num_groups:], 0.0, lp.u_upper)
     dual = solution.dual_ineq[: len(lp.d)]
@@ -684,7 +693,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     pad_master = bz.set_master_buckets(args.master_buckets)
-    data = args.data or os.path.join(here, "..", "..", "data", "minelib", args.name)
+    data = args.data or os.path.join(here, "data", "minelib", args.name)
 
     # The precision must be set before JAX computes anything.
     jo.configure_jax("float16" if args.crude else "float64")
@@ -778,15 +787,19 @@ if __name__ == "__main__":
         else:
             assert factors[-1] == 1.0
             keep_blocks = nested[-1]  # the ultimate pit
-        print(
-            f"Ultimate-pit reduction: {int(keep_blocks.sum())} of {nB} blocks kept"
-        )
+        print(f"Ultimate-pit reduction: {int(keep_blocks.sum())} of {nB} blocks kept")
     elif args.pit_reduction:
         print("Lower limits or negative resource use: the pit reduction is skipped.")
     pits.close()
 
     base = stockpile_base_lp(
-        profit, block_arcs, uses, lower_limit, upper_limit, discount, [pile],
+        profit,
+        block_arcs,
+        uses,
+        lower_limit,
+        upper_limit,
+        discount,
+        [pile],
         keep_blocks=keep_blocks,
     )
     E, L = base.num_destinations, base.num_layers
@@ -800,8 +813,14 @@ if __name__ == "__main__":
     def capacity_lp(capacity):
         """The LP for one stockpile capacity, sharing ``base``'s arrays."""
         return build_stockpile_lp(
-            profit, block_arcs, uses, lower_limit, upper_limit, discount,
-            [dataclasses.replace(pile, capacity=capacity)], base=base,
+            profit,
+            block_arcs,
+            uses,
+            lower_limit,
+            upper_limit,
+            discount,
+            [dataclasses.replace(pile, capacity=capacity)],
+            base=base,
         )
 
     # Grade column for the viewer: newman1's is column 1; otherwise colour
@@ -864,7 +883,11 @@ if __name__ == "__main__":
             print(
                 f"HiGHS reference skipped ({lp.n:,} variables; --highs always to force it)"
             )
-        inflow, reclaim, inventory = lp.inflow(z)[0], lp.reclaim(u)[0], lp.inventory(z, u)[0]
+        inflow, reclaim, inventory = (
+            lp.inflow(z)[0],
+            lp.reclaim(u)[0],
+            lp.inventory(z, u)[0],
+        )
         print("period  inflow t  reclaim t  inventory t")
         for t in range(T):
             print(f"{t:6d} {inflow[t]:9,.0f} {reclaim[t]:10,.0f} {inventory[t]:12,.0f}")
@@ -885,12 +908,30 @@ if __name__ == "__main__":
         write_viewer(
             out,
             viewer_data(
-                lp, z, u, instance.blocks, profit, uses, upper_limit, discount,
-                grade, grade_label, title=title,
+                lp,
+                z,
+                u,
+                instance.blocks,
+                profit,
+                uses,
+                upper_limit,
+                discount,
+                grade,
+                grade_label,
+                title=title,
             ),
         )
         print(f"Saved {out}")
-        runs.append(dict(capacity=capacity, z=z, u=u, bound=result["upper"], title=title, cap_tag=cap_tag))
+        runs.append(
+            dict(
+                capacity=capacity,
+                z=z,
+                u=u,
+                bound=result["upper"],
+                title=title,
+                cap_tag=cap_tag,
+            )
+        )
         del lp, result, z, u
 
     # BZ is done: free the pricing solvers (and their max-flow processes),
@@ -931,7 +972,11 @@ if __name__ == "__main__":
         )
         z_s = rounding_stockpiles.schedule_to_lp(lp, schedule.period, schedule.split)
         u_s = schedule.reclaim.ravel()
-        inflow, reclaim, inventory = lp.inflow(z_s)[0], lp.reclaim(u_s)[0], lp.inventory(z_s, u_s)[0]
+        inflow, reclaim, inventory = (
+            lp.inflow(z_s)[0],
+            lp.reclaim(u_s)[0],
+            lp.inventory(z_s, u_s)[0],
+        )
         print("period  inflow t  reclaim t  inventory t")
         for t in range(T):
             print(f"{t:6d} {inflow[t]:9,.0f} {reclaim[t]:10,.0f} {inventory[t]:12,.0f}")

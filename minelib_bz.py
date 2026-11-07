@@ -93,11 +93,7 @@ PRICING_OPTION = take_option("--pricing", None)
 MAX_FLOW_OPTION = take_option("--max-flow", None)
 PAD_MASTER = bz.set_master_buckets(float(take_option("--master-buckets", "1")))
 NAME = argv[0] if len(argv) > 0 else "newman1"
-DATA = (
-    argv[1]
-    if len(argv) > 1
-    else os.path.join(HERE, "..", "..", "data", "minelib", NAME)
-)
+DATA = argv[1] if len(argv) > 1 else os.path.join(HERE, "data", "minelib", NAME)
 OUT_DIR = os.path.join(HERE, NAME)  # plots and viewer pages for this mine
 os.makedirs(OUT_DIR, exist_ok=True)
 
@@ -156,7 +152,10 @@ PRICING = PRICING_OPTION or PRICING
 MAX_FLOW = MAX_FLOW_OPTION or MAX_FLOW
 assert PRICING in ("periods", "jaddle", "maxflow", "ortools", "pseudoflow"), PRICING
 assert MAX_FLOW in ("ortools", "pseudoflow"), MAX_FLOW
-print(f"Pricing: {PRICING}" + (f" with {MAX_FLOW} max flows" if PRICING == "periods" else ""))
+print(
+    f"Pricing: {PRICING}"
+    + (f" with {MAX_FLOW} max flows" if PRICING == "periods" else "")
+)
 
 
 def closure_solver(n, arcs, race=False):
