@@ -129,21 +129,21 @@ PRICING_WORKERS = (
 )
 EXACT_PRICING = True  # "periods": allow the exact max flow when BZ needs it
 
-# Crude mode (--crude): float16 (set above), looser tolerances, no master
+# Crude mode (--crude): float32 (set above), looser tolerances, no master
 # crossover (MASTER_CROSSOVER below), and only the fast per-period pricing.
-# float16 solves only reach about 1e-3 residuals, so the master stops at 1e-3,
+# float32 solves only reach about 1e-4 residuals, so the master stops at 1e-4,
 # and BZ at a 0.1% gap.
 if CRUDE:
     MASTER_TOLERANCE = dict(
-        primal_feasibility_tolerance=1e-3,
-        dual_feasibility_tolerance=1e-3,
-        dual_gap_tolerance=1e-3,
+        primal_feasibility_tolerance=1e-4,
+        dual_feasibility_tolerance=1e-4,
+        dual_gap_tolerance=1e-4,
     )
-    GAP_TOLERANCE = 1e-3
+    GAP_TOLERANCE = 1e-4
     PRICING = "periods"
     EXACT_PRICING = False
     print(
-        "Crude mode: float16, master tolerance 1e-3, BZ gap tolerance 1e-3, "
+        "Crude mode: float32, master tolerance 1e-4, BZ gap tolerance 1e-4, "
         "no master crossover, per-period pricing only"
     )
 
