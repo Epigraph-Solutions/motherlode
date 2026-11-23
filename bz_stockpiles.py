@@ -79,7 +79,9 @@ class Stockpile:
     and ``reclaim_use`` (resources,) the resources a reclaimed tonne uses
     (normally one tonne of mill capacity). ``capacity`` limits the inventory;
     ``reclaim_limit`` (scalar or (periods,)) limits each period's reclaim and
-    must be finite, for BZ's bound."""
+    must be finite, for BZ's bound. ``feeds`` is the destination its
+    reclaimed ore is fed to, for the ``BlendWindow`` rows on that destination
+    (``None``: it counts in none)."""
 
     profit: np.ndarray
     use: np.ndarray
@@ -89,6 +91,29 @@ class Stockpile:
     reclaim_limit: object
     capacity: float = np.inf
     name: str = "stockpile"
+    feeds: int = None
+
+
+@dataclass
+class BlendWindow:
+    """A grade window on one destination's feed (a product spec):
+    ``lower[t] <= feed grade in period t <= upper[t]``, where the feed is the
+    blocks sent to ``destination`` that period plus what is reclaimed from the
+    stockpiles that feed it, and its grade is the tonnage-weighted average of
+    ``grade`` (blocks,) and the piles' ``pile_grade`` (stockpiles,).
+    ``tonnes`` (blocks,) is each block's tonnage. The piles are fixed-grade,
+    so each bound is a linear row, ``sum (grade - bound) * tonnes <= 0`` (or
+    ``>= 0``), which an empty feed always satisfies. ``lower`` and ``upper``
+    are scalars or (periods,); infinite where absent. Several attributes
+    (Fe, SiO2, ...) are several windows."""
+
+    destination: int
+    grade: np.ndarray
+    tonnes: np.ndarray
+    pile_grade: np.ndarray = None
+    lower: object = -np.inf
+    upper: object = np.inf
+    name: str = "grade"
 
 
 @dataclass
@@ -108,6 +133,8 @@ class StockpileLP(bz.ScheduleLP):
     num_base_rows: int = 0
     num_base_destinations: int = 0
     stockpiles: list = field(default_factory=list)
+    blends: list = field(default_factory=list)
+    blend_rows: list = field(default_factory=list)  # (window, period, sign, row)
 
     @property
     def num_stockpiles(self):
@@ -127,6 +154,25 @@ class StockpileLP(bz.ScheduleLP):
     def inventory(self, z, u):
         """Each stockpile's inventory at the end of each period."""
         return np.cumsum(self.inflow(z) - self.reclaim(u), axis=1)
+
+    def feed(self, z, u):
+        """Feed tonnes and average grade of each blend window in each period,
+        two ``(windows, periods)`` arrays (grade NaN where nothing is fed)."""
+        W, T = len(self.blends), self.num_periods
+        tonnes, metal = np.zeros((W, T)), np.zeros((W, T))
+        if not W:
+            return tonnes, metal
+        sent, reclaim = self.sent(z), self.reclaim(u)
+        for w, b in enumerate(self.blends):
+            y = sent[:, b.destination, :]
+            tonnes[w] = y @ b.tonnes
+            metal[w] = y @ (b.tonnes * b.grade)
+            for k, s in enumerate(self.stockpiles):
+                if s.feeds == b.destination:
+                    tonnes[w] += reclaim[k]
+                    metal[w] += reclaim[k] * _pile_grades(b, self.num_stockpiles)[k]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return tonnes, np.where(tonnes > 1e-3, metal / tonnes, np.nan)  # < 1 kg: none
 
     def violation(self, z, u):
         """Largest violation of any constraint (resource, stockpile or
@@ -153,6 +199,71 @@ class StockpileLP(bz.ScheduleLP):
 
 
 _precedence_rows = bz._precedence_rows
+
+
+def _pile_grades(blend, K):
+    if blend.pile_grade is None:
+        return np.zeros(K)
+    grades = np.asarray(blend.pile_grade, dtype=np.float64).ravel()
+    if len(grades) != K:
+        raise ValueError(f"{blend.name}: {len(grades)} pile grades for {K} stockpiles")
+    return grades
+
+
+def blend_matrices(base, stockpiles, blends):
+    """The ``BlendWindow`` rows of ``build_stockpile_lp``: ``D``, ``F`` and
+    the row labels ``(window, period, sign, row)``; ``d`` is zero. With
+    ``y[b, e, t] = z[layer] - z[layer - 1]`` the window's upper bound in
+    period ``t`` is ``sum_b (g_b - hi) q_b y[b, e, t] + sum_k (g_k - hi)
+    u[k, t] <= 0`` over the piles ``k`` feeding ``e``; the lower bound is the
+    same with the sign flipped."""
+    nB, T, E = base.num_blocks, base.num_periods, base.num_destinations
+    K = len(stockpiles)
+    rows, cols, vals, f_rows, f_cols, f_vals, labels = [], [], [], [], [], [], []
+    for w, b in enumerate(blends):
+        e = b.destination
+        if not 0 <= e < E:
+            raise ValueError(f"{b.name}: no destination {e}")
+        grade = np.asarray(b.grade, dtype=np.float64)
+        q = np.asarray(b.tonnes, dtype=np.float64)
+        support = np.flatnonzero(q)
+        pile_grade = _pile_grades(b, K)
+        feeding = [k for k, s in enumerate(stockpiles) if s.feeds == e]
+        lower = np.broadcast_to(np.asarray(b.lower, dtype=np.float64), (T,))
+        upper = np.broadcast_to(np.asarray(b.upper, dtype=np.float64), (T,))
+        for t in range(T):
+            for sign, bound in ((+1, upper[t]), (-1, lower[t])):
+                if not np.isfinite(bound):
+                    continue
+                row = len(labels)
+                coef = sign * (grade[support] - bound) * q[support]
+                layer = t * E + e
+                rows += [np.full(len(support), row)]
+                cols += [layer * nB + support]
+                vals += [coef]
+                if layer > 0:
+                    rows += [np.full(len(support), row)]
+                    cols += [(layer - 1) * nB + support]
+                    vals += [-coef]
+                for k in feeding:
+                    f_rows.append(row)
+                    f_cols.append(k * T + t)
+                    f_vals.append(sign * (pile_grade[k] - bound))
+                labels.append((w, t, sign, row))
+    m = len(labels)
+    D = sp.csr_matrix(
+        (
+            np.concatenate(vals) if vals else np.zeros(0),
+            (
+                np.concatenate(rows) if rows else np.zeros(0, int),
+                np.concatenate(cols) if cols else np.zeros(0, int),
+            ),
+        ),
+        shape=(m, nB * base.num_layers),
+    )
+    D.sum_duplicates()
+    F = sp.csr_matrix((f_vals, (f_rows, f_cols)), shape=(m, K * T))
+    return D[:, base.keep].tocsr(), F, labels
 
 
 def stockpile_base_lp(
@@ -197,6 +308,7 @@ def build_stockpile_lp(
     keep_blocks=None,
     earliest=None,
     base=None,
+    blends=(),
 ):
     """Build the scheduling LP with stockpiles.
 
@@ -206,7 +318,8 @@ def build_stockpile_lp(
     after the instance's own. ``base``: the ``stockpile_base_lp`` for the
     same arguments, to reuse (its arrays are shared, not copied); the
     stockpiles may differ from the ones it was built for in everything but
-    ``profit`` and ``use``."""
+    ``profit`` and ``use``. ``blends``: ``BlendWindow`` grade windows,
+    appended as the last rows (``StockpileLP.blend_rows``)."""
     profit = np.asarray(profit, dtype=np.float64)
     nB, T = len(profit), len(discount)
     profit = profit.reshape(nB, -1)
@@ -282,20 +395,26 @@ def build_stockpile_lp(
         raise ValueError("reclaim limits must be finite")
     g = np.concatenate([discount * s.value for s in stockpiles])
 
+    D_blend, F_blend, blend_rows = blend_matrices(base, stockpiles, blends)
+    first_blend = len(base.d) + len(d_stock)
+    blend_rows = [(w, t, sign, first_blend + r) for w, t, sign, r in blend_rows]
+
     values = {f.name: getattr(base, f.name) for f in fields(base)}
     values.update(
-        D=sp.vstack([base.D, D_stock]).tocsr(),
-        d=np.r_[base.d, d_stock],
+        D=sp.vstack([base.D, D_stock, D_blend]).tocsr(),
+        d=np.r_[base.d, d_stock, np.zeros(len(blend_rows))],
     )
     return StockpileLP(
         **values,
-        F=sp.vstack([F_base, F_stock]).tocsr(),
+        F=sp.vstack([F_base, F_stock, F_blend]).tocsr(),
         g=g,
         u_upper=u_upper,
         inflow_rows=inflow_rows,
         num_base_rows=len(base.d),
         num_base_destinations=E0,
         stockpiles=list(stockpiles),
+        blends=list(blends),
+        blend_rows=blend_rows,
     )
 
 
@@ -641,6 +760,18 @@ if __name__ == "__main__":
         "--mill-scale", type=float, default=1.0, help="scale the mill limits"
     )
     parser.add_argument(
+        "--blend-min",
+        type=float,
+        default=None,
+        help="lowest average ore grade of the mill feed each period (newman1 only)",
+    )
+    parser.add_argument(
+        "--blend-max",
+        type=float,
+        default=None,
+        help="highest average ore grade of the mill feed each period (newman1 only)",
+    )
+    parser.add_argument(
         "--schedule",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -756,6 +887,32 @@ if __name__ == "__main__":
     # graphs, by far the largest part) is built once and shared by every
     # capacity.
     pile = low_grade_stockpile(profit, uses, upper_limit)
+    # Blending demo: a grade window on the mill feed (blocks milled plus
+    # what the pile reclaims, at the pile's average grade).
+    blends = []
+    if args.blend_min is not None or args.blend_max is not None:
+        if args.name != "newman1":
+            raise SystemExit("--blend-min/--blend-max need newman1's grade column")
+        ore_grade = instance.blocks.column(1)
+        mill = int(np.argmax([u[1:].sum() for u in uses]))
+        tonnes = np.max([u[0] for u in uses], axis=0)
+        pile_grade = (pile.inflow @ ore_grade) / pile.inflow.sum()
+        pile = dataclasses.replace(pile, feeds=mill)
+        blends = [
+            BlendWindow(
+                destination=mill,
+                grade=ore_grade,
+                tonnes=tonnes,
+                pile_grade=[pile_grade],
+                lower=-np.inf if args.blend_min is None else args.blend_min,
+                upper=np.inf if args.blend_max is None else args.blend_max,
+                name="mill feed grade",
+            )
+        ]
+        print(
+            f"Blend window on the mill feed: grade in [{blends[0].lower}, {blends[0].upper}], "
+            f"pile reclaims at grade {pile_grade:.3f}"
+        )
     print(
         f"{pile.name}: takes {np.count_nonzero(pile.inflow)} blocks "
         f"({pile.inflow.sum():,.0f} t), {pile.value:,.2f} per tonne reclaimed, "
@@ -772,7 +929,8 @@ if __name__ == "__main__":
     # stockpile row feasible and loses no more than the block's
     # (discounted) route value.
     upper_only = (
-        np.isinf(lower_limit).all()
+        not blends  # blend rows have coefficients of both signs
+        and np.isinf(lower_limit).all()
         and all((u >= 0).all() for u in uses)
         and (np.asarray(pile.use) >= 0).all()
         and (np.asarray(pile.reclaim_use) >= 0).all()
@@ -789,7 +947,10 @@ if __name__ == "__main__":
             keep_blocks = nested[-1]  # the ultimate pit
         print(f"Ultimate-pit reduction: {int(keep_blocks.sum())} of {nB} blocks kept")
     elif args.pit_reduction:
-        print("Lower limits or negative resource use: the pit reduction is skipped.")
+        print(
+            "Lower limits, blend windows or negative resource use: "
+            "the pit reduction is skipped."
+        )
     pits.close()
 
     base = stockpile_base_lp(
@@ -821,6 +982,7 @@ if __name__ == "__main__":
             discount,
             [dataclasses.replace(pile, capacity=capacity)],
             base=base,
+            blends=blends,
         )
 
     # Grade column for the viewer: newman1's is column 1; otherwise colour
@@ -830,6 +992,11 @@ if __name__ == "__main__":
     else:
         grade, grade_label = block_value, "Profit"
     scale_tag = f"_mill{args.mill_scale:g}" if args.mill_scale != 1 else ""
+    if blends:
+        scale_tag += "_blend{}-{}".format(
+            "" if args.blend_min is None else f"{args.blend_min:g}",
+            "" if args.blend_max is None else f"{args.blend_max:g}",
+        )
     crude_tag = "_crude" if args.crude else ""  # don't overwrite accurate pages
     out_dir = os.path.join(here, args.name)  # viewer pages for this mine
     os.makedirs(out_dir, exist_ok=True)
@@ -891,6 +1058,11 @@ if __name__ == "__main__":
         print("period  inflow t  reclaim t  inventory t")
         for t in range(T):
             print(f"{t:6d} {inflow[t]:9,.0f} {reclaim[t]:10,.0f} {inventory[t]:12,.0f}")
+        if blends:
+            feed_tonnes, feed_grade = lp.feed(z, u)
+            print("period  mill feed t  feed grade")
+            for t in range(T):
+                print(f"{t:6d} {feed_tonnes[0, t]:12,.0f} {feed_grade[0, t]:11.3f}")
         summary.append([capacity, value, result["upper"], highs_value, None])
 
         cap_text = (
@@ -943,6 +1115,9 @@ if __name__ == "__main__":
     jax.clear_caches()
     gc.collect()
 
+    if args.schedule and blends:
+        print("\nThe rounding doesn't handle blend windows yet: skipping the schedules.")
+        args.schedule = False
     if args.schedule:
         import rounding_stockpiles
 
