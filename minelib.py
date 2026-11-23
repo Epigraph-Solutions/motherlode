@@ -256,3 +256,28 @@ def load(directory, name, problem="cpit"):
             f"{name}: the model has {model.num_blocks} blocks, the block file {len(blocks.id)}"
         )
     return Instance(blocks=blocks, arcs=arcs, model=model)
+
+
+# What each instance's attribute columns mean (from its MineLib page; the
+# file format leaves them to the instance). GRADE_COLUMNS: the ones with a
+# real grade column, as (label, column). The Zuck mines have none: their
+# columns are tonnes, mill margin, tonnes and ore tonnes.
+GRADE_COLUMNS = {
+    "newman1": ("Ore grade", 1),
+    "mclaughlin": ("Gold grade (oz/ton)", 3),  # blockvalue, ton, destination, Au
+    "mclaughlin_limit": ("Gold grade (oz/ton)", 3),
+    "marvin": ("Copper grade (%)", 2),  # tonn, au ppm, cu %, proc_profit
+    "w23": ("Gold grade (AuFA)", 3),  # dest, phase, AuRec, AuFA, tons, ...
+}
+
+
+def colour_values(name, blocks, fallback):
+    """``(label, values)`` to colour an instance's blocks by in the viewers:
+    its grade column if it has one, the ore fraction (ore over total tonnes,
+    so 0 or 1) for the Zuck mines, otherwise ``("Profit", fallback)``."""
+    if name in GRADE_COLUMNS:
+        label, k = GRADE_COLUMNS[name]
+        return label, blocks.column(k)
+    if name.startswith("zuck_"):
+        return "Ore fraction", blocks.column(3) / np.maximum(blocks.column(2), 1e-12)
+    return "Profit", fallback

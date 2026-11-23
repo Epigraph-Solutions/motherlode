@@ -465,42 +465,8 @@ fig.savefig(out, dpi=120)
 print(f"Saved {out}")
 
 # The viewer wants grid indices with depth increasing downward. MineLib's z
-# points up. The attribute columns differ between instances (see each
-# instance's MineLib page): newman1 has a grade column; zuck_small has rock
-# and ore tonnes, so we colour by the ore fraction.
-COLOUR_BY = {
-    "newman1": ("Ore grade", lambda b: b.column(1)),
-    "zuck_small": (
-        "Ore fraction",
-        lambda b: b.column(3) / np.maximum(b.column(2), 1e-12),
-    ),
-    "mclaughlin": (
-        "Gold grade (oz/ton)",
-        lambda b: b.column(3),
-    ),  # columns: blockvalue, ton, destination, Au (oz/ton)
-    "mclaughlin_limit": (
-        "Gold grade (oz/ton)",
-        lambda b: b.column(3),
-    ),  # columns: blockvalue, ton, destination, Au (oz/ton)
-    "zuck_large": (
-        "Ore fraction",
-        lambda b: b.column(3) / np.maximum(b.column(2), 1e-12),
-    ),
-    "zuck_medium": (
-        "Ore fraction",
-        lambda b: b.column(3) / np.maximum(b.column(2), 1e-12),
-    ),
-    "marvin": (
-        "Copper grade (%)",
-        lambda b: b.column(2),
-    ),  # columns: tonn, au ppm, cu %, proc_profit
-    "w23": (
-        "Gold grade (AuFA)",
-        lambda b: b.column(3),
-    ),  # columns: dest, phase, AuRec, AuFA, tons, ...
-}
-grade_label, grade_of = COLOUR_BY.get(NAME, ("Profit", lambda b: block_value))
-grade = grade_of(blocks)
+# points up. The colouring per instance is in minelib.colour_values.
+grade_label, grade = minelib.colour_values(NAME, blocks, block_value)
 # Resource 0 is mining; the rest are mills (w23 has two). A block counts as
 # ore if the schedule sends any of it somewhere that uses a mill.
 if R > 1:

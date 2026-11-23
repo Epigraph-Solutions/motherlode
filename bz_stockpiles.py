@@ -546,6 +546,47 @@ def run_bz(
     return dict(z=z, u=u, mu=mu, lower=lower, upper=upper, history=history)
 
 
+def margin_per_tonne(profit, uses):
+    """Each block's mill margin per tonne, ``(mill profit - waste profit) /
+    tonnes`` (0 for blocks with no tonnes), for a two-destination MineLib
+    PCPSP with resource 0 mining tonnes. With the usual block value
+    ``price * recovery * grade * tonnes - cost * tonnes`` it is an affine
+    function of grade, so a window on it is a grade window in other units."""
+    mill_use = [u[1:].sum() for u in uses]
+    if len(uses) != 2 or min(mill_use) != 0 or max(mill_use) == 0:
+        raise ValueError("expected one waste and one mill destination")
+    waste, mill = int(np.argmin(mill_use)), int(np.argmax(mill_use))
+    tonnes = uses[waste][0]
+    return np.where(
+        tonnes > 0,
+        (profit[:, mill] - profit[:, waste]) / np.maximum(tonnes, 1e-12),
+        0.0,
+    )
+
+
+def block_grade(spec, blocks, profit, uses):
+    """The block grades a ``--grade`` spec names, and a label: ``"margin"``
+    (``margin_per_tonne``) or ``"column:K"`` (attribute column ``K`` of the
+    block file)."""
+    if spec == "margin":
+        return margin_per_tonne(profit, uses), "Margin per tonne"
+    if spec.startswith("column:"):
+        try:
+            k = int(spec.split(":", 1)[1])
+        except ValueError:
+            raise ValueError(f"--grade {spec}: K must be an integer") from None
+        columns = len(blocks.attributes[0]) if len(blocks.attributes) else 0
+        if not 0 <= k < columns:
+            raise ValueError(
+                f"--grade {spec}: the block file has attribute columns 0..{columns - 1}"
+            )
+        try:
+            return blocks.column(k), f"Column {k}"
+        except ValueError:
+            raise ValueError(f"--grade {spec}: column {k} isn't numeric") from None
+    raise ValueError(f"--grade {spec}: expected 'margin' or 'column:K'")
+
+
 def low_grade_stockpile(
     profit, uses, upper, band=(0.2, 0.5), rehandle=0.05, capacity=np.inf
 ):
@@ -562,11 +603,7 @@ def low_grade_stockpile(
         raise ValueError("expected one waste and one mill destination")
     waste, mill = int(np.argmin(mill_use)), int(np.argmax(mill_use))
     tonnes = uses[waste][0]
-    margin = np.where(
-        tonnes > 0,
-        (profit[:, mill] - profit[:, waste]) / np.maximum(tonnes, 1e-12),
-        0.0,
-    )
+    margin = margin_per_tonne(profit, uses)
     lo, hi = np.quantile(margin[margin > 0], band)
     eligible = (margin >= lo) & (margin <= hi)
     # Mill use per tonne, averaged over the band; reclaiming isn't mining.
@@ -784,13 +821,22 @@ if __name__ == "__main__":
         "--blend-min",
         type=float,
         default=None,
-        help="lowest average ore grade of the mill feed each period (newman1 only)",
+        help="lowest average grade of the mill feed each period (see --grade)",
     )
     parser.add_argument(
         "--blend-max",
         type=float,
         default=None,
-        help="highest average ore grade of the mill feed each period (newman1 only)",
+        help="highest average grade of the mill feed each period (see --grade)",
+    )
+    parser.add_argument(
+        "--grade",
+        default=None,
+        help="the blocks' grade for --blend-min/--blend-max: 'column:K' (attribute "
+        "column K of the block file, 0 = the first after z) or 'margin' (mill "
+        "margin per tonne, for instances without a grade, e.g. the Zuck mines). "
+        "Default: the instance's grade column if it has one (newman1, McLaughlin, "
+        "Marvin, w23), margin otherwise",
     )
     parser.add_argument(
         "--schedule",
@@ -911,10 +957,23 @@ if __name__ == "__main__":
     # Blending demo: a grade window on the mill feed (blocks milled plus
     # what the pile reclaims, at the pile's average grade).
     blends = []
+    # The default grade: the instance's grade column if it has one
+    # (minelib.GRADE_COLUMNS), else the mill margin per tonne.
+    default_grade = (
+        f"column:{minelib.GRADE_COLUMNS[args.name][1]}"
+        if args.name in minelib.GRADE_COLUMNS
+        else "margin"
+    )
+    grade_spec = args.grade or default_grade
+    if args.grade is not None and args.blend_min is None and args.blend_max is None:
+        raise SystemExit("--grade needs --blend-min and/or --blend-max")
     if args.blend_min is not None or args.blend_max is not None:
-        if args.name != "newman1":
-            raise SystemExit("--blend-min/--blend-max need newman1's grade column")
-        ore_grade = instance.blocks.column(1)
+        try:
+            ore_grade, blend_label = block_grade(grade_spec, instance.blocks, profit, uses)
+            if grade_spec == default_grade and args.name in minelib.GRADE_COLUMNS:
+                blend_label = minelib.GRADE_COLUMNS[args.name][0]
+        except ValueError as error:
+            raise SystemExit(str(error))
         mill = int(np.argmax([u[1:].sum() for u in uses]))
         tonnes = np.max([u[0] for u in uses], axis=0)
         pile_grade = (pile.inflow @ ore_grade) / pile.inflow.sum()
@@ -927,12 +986,15 @@ if __name__ == "__main__":
                 pile_grade=[pile_grade],
                 lower=-np.inf if args.blend_min is None else args.blend_min,
                 upper=np.inf if args.blend_max is None else args.blend_max,
-                name="Mill feed grade",
+                name=f"Mill feed: {blend_label.lower()}",
             )
         ]
+        fed = tonnes * (margin_per_tonne(profit, uses) > 0)  # worth milling
         print(
-            f"Blend window on the mill feed: grade in [{blends[0].lower}, {blends[0].upper}], "
-            f"pile reclaims at grade {pile_grade:.3f}"
+            f"Blend window on the mill feed, {grade_spec}: in [{blends[0].lower}, "
+            f"{blends[0].upper}]; ore blocks {np.percentile(ore_grade[fed > 0], 5):.3g} "
+            f"(5%) to {np.percentile(ore_grade[fed > 0], 95):.3g} (95%), "
+            f"average {(fed @ ore_grade) / fed.sum():.3g}; pile reclaims at {pile_grade:.3f}"
         )
     print(
         f"{pile.name}: takes {np.count_nonzero(pile.inflow)} blocks "
@@ -1006,14 +1068,11 @@ if __name__ == "__main__":
             blends=blends,
         )
 
-    # Grade column for the viewer: newman1's is column 1; otherwise colour
-    # by the best destination's profit.
-    if args.name == "newman1":
-        grade, grade_label = instance.blocks.column(1), "Ore grade"
-    else:
-        grade, grade_label = block_value, "Profit"
+    grade_label, grade = minelib.colour_values(args.name, instance.blocks, block_value)
     scale_tag = f"_mill{args.mill_scale:g}" if args.mill_scale != 1 else ""
     if blends:
+        if grade_spec != default_grade:
+            scale_tag += "_" + grade_spec.replace(":", "")
         scale_tag += "_blend{}-{}".format(
             "" if args.blend_min is None else f"{args.blend_min:g}",
             "" if args.blend_max is None else f"{args.blend_max:g}",

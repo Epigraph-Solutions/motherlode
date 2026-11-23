@@ -344,6 +344,11 @@ def best_schedule(lp, z, u, profit, uses, lower, upper, discount, block_arcs, el
             X, sent, profits, topo_uses, topo_lower, topo_upper, discount, block_arcs, elevation,
             restarts=restarts, workers=workers, log=log,
         )
+        if schedule is None:
+            variants.append(dict(name=label, value=None, feasible=False))
+            if log:
+                log("  -> no feasible TopoSort schedule with these settings: skipped")
+            continue
         split, reclaim, value, status = best_reclaims(
             lp, schedule.period, schedule.split, profit, uses, lower, upper, discount
         )

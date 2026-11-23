@@ -727,7 +727,8 @@ def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
     """Run TopoSort with the expected-time priority, with three tie-breaks and with or without bumping, every pass
     followed by the post-passes of ``improve``; then ``restarts`` randomised
     passes of the best few variants, in parallel worker processes. Returns
-    the most valuable schedule (with every variant's value in ``variants``).
+    the most valuable schedule (with every variant's value in ``variants``),
+    or ``None`` if no variant is feasible.
 
     The workers share the large arrays through files in a temporary folder
     inside ``spill_dir`` (default: this module's folder; avoid a RAM-backed
@@ -856,6 +857,8 @@ def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
         consider(f"best of {restarts} random restarts ({name})", period, extraction_rank(period, z), split,
                  perf_counter() - start)
 
+    if best_schedule_ is None:  # no variant was feasible
+        return None
     best_schedule_.variants = results
     return best_schedule_
 
