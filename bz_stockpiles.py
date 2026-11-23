@@ -604,7 +604,8 @@ def viewer_data(
 ):
     """The data for ``mine_viewer_stockpile_template.html``: the fields of
     ``mine_viewer_template.html`` plus the stockpiles' inflow, reclaim and
-    inventory and the mill feed, split into ore from the pit and reclaimed ore.
+    inventory, the mill feed, split into ore from the pit and reclaimed ore,
+    and each blend window's feed tonnes and grade against the window.
 
     ``profit`` and ``uses`` are the instance's own destinations (as passed to
     ``build_stockpile_lp``), with resource 0 mining tonnes and the rest mills;
@@ -674,6 +675,25 @@ def viewer_data(
     gk = np.unique(-blocks.z, return_inverse=True)[1]
     block_tonnes = uses[0][0]
     clean = lambda a: np.round(np.where(np.abs(a) < 1e-6, 0.0, a), 3).tolist()
+    feed_tonnes, feed_grade = lp.feed(z, u)
+
+    def window(bound):
+        bound = np.broadcast_to(np.asarray(bound, dtype=np.float64), (T,))
+        return None if not np.isfinite(bound).any() else [
+            float(v) if np.isfinite(v) else None for v in bound
+        ]
+
+    blends = [
+        dict(
+            name=b.name,
+            destination=int(b.destination),
+            lower=window(b.lower),
+            upper=window(b.upper),
+            tonnes=clean(feed_tonnes[w]),
+            grade=[None if np.isnan(v) else round(float(v), 4) for v in feed_grade[w]],
+        )
+        for w, b in enumerate(lp.blends)
+    ]
     return dict(
         nx=int(gi.max()) + 1,
         ny=int(gj.max()) + 1,
@@ -710,6 +730,7 @@ def viewer_data(
             )
             for k, s in enumerate(piles)
         ],
+        blends=blends,
         labels=dict(
             title=title or "LP schedule with stockpiles",
             tonnes="Tonnes dug",
@@ -906,7 +927,7 @@ if __name__ == "__main__":
                 pile_grade=[pile_grade],
                 lower=-np.inf if args.blend_min is None else args.blend_min,
                 upper=np.inf if args.blend_max is None else args.blend_max,
-                name="mill feed grade",
+                name="Mill feed grade",
             )
         ]
         print(
