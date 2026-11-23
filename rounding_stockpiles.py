@@ -89,6 +89,42 @@ def reserved_limits(lp, u, upper):
     return np.where(np.isfinite(upper), np.maximum(upper - reserve, 0.0), upper)
 
 
+def grade_caps(lp, z, uses_all, lower, upper, slack=0.0):
+    """Blend windows as TopoSort resources. TopoSort only knows ``<=``
+    limits on nonnegative uses, and a blend row's coefficients have both
+    signs, so each bound becomes the part of it that hurts: for an upper
+    bound ``hi`` a block sent to the window's destination uses
+    ``max(g_b - hi, 0) * q_b`` ("excess metal"), for a lower bound ``lo``
+    ``max(lo - g_b, 0) * q_b``, and each period's limit is what the LP's
+    solution ``z`` planned of it. Returns ``(uses, lower, upper)`` with these
+    rows appended, or the inputs unchanged without blend windows."""
+    if not lp.blend_rows:
+        return uses_all, lower, upper
+    T, E = lp.num_periods, len(uses_all)
+    sent = lp.sent(z)  # (T, E, nB)
+    extra = [[] for _ in range(E)]
+    caps = []
+    for w, t_row, sign, _ in lp.blend_rows:
+        if t_row:  # one resource per (window, bound), all periods
+            continue
+        b = lp.blends[w]
+        bound = np.broadcast_to(
+            np.asarray(b.upper if sign > 0 else b.lower, dtype=np.float64), (T,)
+        )
+        g, q = np.asarray(b.grade, dtype=np.float64), np.asarray(b.tonnes, dtype=np.float64)
+        harm = np.maximum(sign * (g[None, :] - bound[:, None]), 0.0) * q  # (T, nB)
+        # A per-period bound gives a per-period use; TopoSort's uses are
+        # per block, so use the tightest period's (exact for scalar bounds).
+        use = harm.max(axis=0)
+        for e in range(E):
+            extra[e].append(use if e == b.destination else np.zeros_like(use))
+        caps.append((1 + slack) * (sent[:, b.destination, :] @ use))
+    uses_ext = [np.vstack([u, np.array(x)]) for u, x in zip(uses_all, extra)]
+    lower_ext = np.vstack([lower, np.full((len(caps), T), -np.inf)])
+    upper_ext = np.vstack([upper, np.array(caps)])
+    return uses_ext, lower_ext, upper_ext
+
+
 def best_reclaims(lp, period, split, profit, uses, lower, upper, discount, rtol=1e-9):
     """The best destination splits and reclaims for a schedule's fixed block
     periods: one LP over all periods.
@@ -251,7 +287,7 @@ def check(lp, period, split, reclaim, rtol=1e-6):
 
 
 def best_schedule(lp, z, u, profit, uses, lower, upper, discount, block_arcs, elevation,
-                  restarts=0, workers=None, log=print):
+                  restarts=0, workers=None, log=print, cap_slacks=(0.0, 0.05, 0.1, 0.2)):
     """Round the BZ solution ``(z, u)`` of a ``StockpileLP`` to a block
     schedule with stockpiles (see the module docstring). ``profit`` and
     ``uses`` are the instance's own destinations, as passed to
@@ -259,7 +295,8 @@ def best_schedule(lp, z, u, profit, uses, lower, upper, discount, block_arcs, el
 
     Returns a ``rounding.Schedule`` whose ``split`` covers every destination
     (stockpiles last), with ``reclaim`` (stockpiles, periods) and ``variants``
-    (each try's name and value) added."""
+    (each try's name and value) added. ``cap_slacks``: the slacks of the
+    grade-cap variants tried when the LP has blend windows."""
     X, sent = lp.dug_by(z), lp.sent(z)
     rounding_profit, ratios = effective_profit(lp, z, u, profit, uses)
     _, uses_all = _all_destinations(lp, profit, uses)
@@ -275,20 +312,36 @@ def best_schedule(lp, z, u, profit, uses, lower, upper, discount, block_arcs, el
     # LP's reclaims. Settings identical to an earlier one are skipped.
     plain_profit, _ = _all_destinations(lp, profit, uses)
     reserved = reserved_limits(lp, u, upper)
+    # With blend windows, each setting is also tried with the LP's grade
+    # caps (``grade_caps``) as extra TopoSort resources, loosened by each of
+    # ``cap_slacks``: caps exactly at the LP's fractional plan are too tight
+    # for the greedy walk (on newman1 with a 1.6-1.7 window, slack 0 lost 3%
+    # against no caps, 0.1 gained 1.2%, 0.3 nothing), so several are tried.
+    caps = [(None, uses_all, lower, None)]
+    for slack in cap_slacks if lp.blend_rows else ():
+        caps.append((slack, *grade_caps(lp, z, uses_all, lower, upper, slack=slack)))
     settings = []
     for value_label, profits in (("LP stockpile value", rounding_profit), ("stockpile as waste", plain_profit)):
         for limit_label, limits in (("mill reserved for LP reclaims", reserved), ("full mill", upper)):
-            if any(np.array_equal(profits, p) and np.array_equal(limits, l) for _, p, l in settings):
+            if any(np.array_equal(profits, p) and np.array_equal(limits, l) for _, p, l, _ in settings):
                 continue
-            settings.append((f"{value_label}, {limit_label}", profits, limits))
+            for slack, cap_uses, cap_lower, cap_upper in caps:
+                label = f"{value_label}, {limit_label}" + (
+                    "" if slack is None else f", grade caps +{slack:.0%}"
+                )
+                if slack is not None:
+                    limits_used = np.vstack([limits, cap_upper[len(limits):]])
+                else:
+                    limits_used = limits
+                settings.append((label, profits, limits, (cap_uses, cap_lower, limits_used)))
 
     best, variants = None, []
-    for label, profits, limits in settings:
+    for label, profits, _, (topo_uses, topo_lower, topo_upper) in settings:
         if log:
             log(f"TopoSort, {label}:")
         start = perf_counter()
         schedule = rounding.best_schedule(
-            X, sent, profits, uses_all, lower, limits, discount, block_arcs, elevation,
+            X, sent, profits, topo_uses, topo_lower, topo_upper, discount, block_arcs, elevation,
             restarts=restarts, workers=workers, log=log,
         )
         split, reclaim, value, status = best_reclaims(
