@@ -44,6 +44,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import linprog
 
+import bz_stockpiles as bzs
 import rounding
 
 
@@ -94,9 +95,10 @@ def best_reclaims(lp, period, split, profit, uses, lower, upper, discount, rtol=
 
     Variables: ``y[i, e]`` (dug block ``i``'s fraction sent to ``e``, the
     stockpiles last) and ``u[k, t]``. Rows: each block fully split; each
-    resource limit, reclaims included; and the stockpile rows of
+    resource limit, reclaims included; the stockpile rows of
     ``bz_stockpiles.build_stockpile_lp`` (cumulative reclaim <= cumulative
-    inflow, cumulative inflow - cumulative reclaim <= capacity). Returns
+    inflow, cumulative inflow - cumulative reclaim <= capacity); and its
+    blend windows (``blend_rows``). Returns
     ``(split, reclaim (K, T), value, status)``; if the LP fails, ``split``
     sends stockpile shares to the destination that uses no more than the
     stockpile, with no reclaims."""
@@ -153,14 +155,16 @@ def best_reclaims(lp, period, split, profit, uses, lower, upper, discount, rtol=
     caps = np.repeat([s.capacity for s in lp.stockpiles], T)
     finite = np.isfinite(caps)
 
+    blend = blend_rows(lp, dug, p, E, nY)
     A_ub = sp.vstack(
-        [use[fin_up], -use[fin_lo], cum_out - cum_in, (cum_in - cum_out)[finite]]
+        [use[fin_up], -use[fin_lo], cum_out - cum_in, (cum_in - cum_out)[finite], blend]
     ).tocsc()
     b_ub = np.r_[
         up[fin_up] + rtol * np.abs(up[fin_up]),
         -lo[fin_lo] + rtol * np.abs(lo[fin_lo]),
         np.zeros(nU),
         caps[finite],
+        np.zeros(blend.shape[0]),
     ]
     bounds = np.c_[np.r_[np.zeros(nY), np.zeros(nU)], np.r_[np.ones(nY), lp.u_upper]]
     result = linprog(c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=np.ones(n), bounds=bounds, method="highs")
@@ -180,6 +184,41 @@ def best_reclaims(lp, period, split, profit, uses, lower, upper, discount, rtol=
             new_split[:, E0 + k] = 0.0
     value = float((profit_all[dug] * new_split[dug] * discount[p][:, None]).sum())
     return new_split, np.zeros((K, T)), value, f"LP failed ({result.message}); stockpiles unused"
+
+
+def blend_rows(lp, dug, p, E, nY):
+    """The LP's ``BlendWindow`` rows (``<= 0``) in ``best_reclaims``'
+    variables: the blocks ``dug``, dug in periods ``p``, with ``y[i, e]`` at
+    column ``i * E + e`` and ``u[k, t]`` at ``nY + k * T + t``. Sending a
+    block to waste and reclaiming nothing empties the feed, which satisfies
+    every row, so they keep the LP feasible."""
+    T, K, n = lp.num_periods, lp.num_stockpiles, len(dug)
+    rows, cols, vals = [], [], []
+    for row, (w, t, sign, _) in enumerate(lp.blend_rows):
+        b = lp.blends[w]
+        bound = np.broadcast_to(
+            np.asarray(b.upper if sign > 0 else b.lower, dtype=np.float64), (T,)
+        )[t]
+        at = np.flatnonzero(p == t)
+        q = np.asarray(b.tonnes, dtype=np.float64)[dug[at]]
+        g = np.asarray(b.grade, dtype=np.float64)[dug[at]]
+        nz = q != 0
+        rows.append(np.full(int(nz.sum()), row))
+        cols.append(at[nz] * E + b.destination)
+        vals.append(sign * (g[nz] - bound) * q[nz])
+        pile_grade = bzs._pile_grades(b, K)
+        for k, s in enumerate(lp.stockpiles):
+            if s.feeds == b.destination:
+                rows.append([row])
+                cols.append([nY + k * T + t])
+                vals.append([sign * (pile_grade[k] - bound)])
+    m = len(lp.blend_rows)
+    if not m:
+        return sp.csr_matrix((0, nY + K * T))
+    return sp.csr_matrix(
+        (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+        shape=(m, nY + K * T),
+    )
 
 
 def schedule_to_lp(lp, period, split):
@@ -202,7 +241,7 @@ def schedule_to_lp(lp, period, split):
 
 def check(lp, period, split, reclaim, rtol=1e-6):
     """Independent check through the LP: the schedule's value and its worst
-    violation of any LP row (resources, stockpiles, precedence), absolute and
+    violation of any LP row (resources, stockpiles, blend windows, precedence), absolute and
     relative to the largest limit."""
     z = schedule_to_lp(lp, period, split)
     u = np.asarray(reclaim).ravel()

@@ -1115,9 +1115,6 @@ if __name__ == "__main__":
     jax.clear_caches()
     gc.collect()
 
-    if args.schedule and blends:
-        print("\nThe rounding doesn't handle blend windows yet: skipping the schedules.")
-        args.schedule = False
     if args.schedule:
         import rounding_stockpiles
 
@@ -1155,6 +1152,11 @@ if __name__ == "__main__":
         print("period  inflow t  reclaim t  inventory t")
         for t in range(T):
             print(f"{t:6d} {inflow[t]:9,.0f} {reclaim[t]:10,.0f} {inventory[t]:12,.0f}")
+        if blends:
+            feed_tonnes, feed_grade = lp.feed(z_s, u_s)
+            print("period  mill feed t  feed grade")
+            for t in range(T):
+                print(f"{t:6d} {feed_tonnes[0, t]:12,.0f} {feed_grade[0, t]:11.3f}")
         summary[i][4] = schedule.value
 
         schedule_data = viewer_data(
