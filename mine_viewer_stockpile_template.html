@@ -1,0 +1,743 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stockpile Schedule Viewer</title>
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --panel: rgba(255, 255, 255, 0.92);
+    --text: #1d2330;
+    --muted: #5d6677;
+    --border: #d5d9e0;
+    --grid: #e6e8ec;
+    --accent: #2f6fdb;
+    --waste: #9aa1ab;
+    --pad: #c9cdd4;
+    /* Destinations: the reference palette's first three slots, validated
+       all-pairs in both modes (waste, mill, first stockpile), then the rest. */
+    --dest-0: #2a78d6;
+    --dest-1: #eb6834;
+    --dest-2: #1baf7a;
+    --dest-3: #eda100;
+    --dest-4: #e87ba4;
+    --dest-5: #008300;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #12151b;
+      --panel: rgba(28, 32, 41, 0.92);
+      --text: #e6e9ef;
+      --muted: #9aa3b2;
+      --border: #343b48;
+      --grid: #262c37;
+      --accent: #6c9cf0;
+      --waste: #6b727d;
+      --pad: #3a414d;
+      --dest-0: #3987e5;
+      --dest-1: #d95926;
+      --dest-2: #199e70;
+      --dest-3: #c98500;
+      --dest-4: #d55181;
+      --dest-5: #008300;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #12151b;
+    --panel: rgba(28, 32, 41, 0.92);
+    --text: #e6e9ef;
+    --muted: #9aa3b2;
+    --border: #343b48;
+    --grid: #262c37;
+    --accent: #6c9cf0;
+    --waste: #6b727d;
+    --pad: #3a414d;
+    --dest-0: #3987e5;
+    --dest-1: #d95926;
+    --dest-2: #199e70;
+    --dest-3: #c98500;
+    --dest-4: #d55181;
+    --dest-5: #008300;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  #view { position: fixed; inset: 0; }
+  .panel {
+    position: fixed;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    backdrop-filter: blur(6px);
+  }
+  #info { top: 16px; left: 16px; width: 290px; }
+  #stock { top: 16px; right: 16px; width: 320px; max-height: calc(100% - 120px); overflow-y: auto; }
+  .hidden { display: none; }
+  button[aria-pressed="true"] { background: var(--border); }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  h2 { font-size: 13px; margin: 12px 0 2px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  .stats { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; font-variant-numeric: tabular-nums; }
+  .stats dt { color: var(--muted); }
+  .stats dd { margin: 0; text-align: right; }
+  #legend { margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .bar { height: 10px; border-radius: 3px; margin: 4px 0 2px; }
+  .ticks { display: flex; justify-content: space-between; }
+  .swatch { display: inline-flex; align-items: center; gap: 4px; margin: 4px 8px 0 0; }
+  .swatch i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .gauge { position: relative; height: 10px; border-radius: 3px; background: var(--grid); margin: 8px 0 2px; overflow: hidden; }
+  .gauge span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+  .gaugeNote { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+  .chart { position: relative; }
+  .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart text { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+  .chartLegend { font-size: 12px; color: var(--muted); }
+  .tip {
+    position: absolute; pointer-events: none; z-index: 2;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 8px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  }
+  .tip b { font-weight: 600; }
+  .tip .row { display: flex; align-items: center; gap: 6px; }
+  .tip .row i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+  .tip .row span:last-child { margin-left: auto; padding-left: 10px; }
+  details { margin-top: 10px; font-size: 12px; }
+  summary { cursor: pointer; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 2px 4px; border-bottom: 1px solid var(--grid); }
+  th { color: var(--muted); font-weight: 500; }
+  th:first-child, td:first-child { text-align: left; }
+  #controls {
+    left: 16px; right: 16px; bottom: 16px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  }
+  #controls input[type=range] { flex: 1 1 240px; accent-color: var(--accent); }
+  button, select {
+    font: inherit; color: var(--text); background: transparent;
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 70px; }
+  label { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+  #timeLabel { min-width: 120px; font-variant-numeric: tabular-nums; }
+  @media (max-width: 760px) {
+    #info, #stock { left: 16px; right: 16px; width: auto; padding: 8px 10px; max-height: 55%; overflow-y: auto; }
+    #legend, #info .sub, #stock .sub { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="view"></div>
+
+<div id="info" class="panel">
+  <h1 id="title">LP mine schedule with stockpiles</h1>
+  <div class="sub">The BZ solution played back over time. Blocks shrink as the LP digs them, often a fraction at a time; the heap beside the pit is the stockpile, drawn to scale. Drag to orbit, scroll to zoom.</div>
+  <dl class="stats">
+    <dt>Time</dt><dd id="sTime">start</dd>
+    <dt>Blocks fully dug</dt><dd id="sBlocks">0</dd>
+    <dt>Blocks partly dug</dt><dd id="sPartial">0</dd>
+    <dt id="lTonnes">Tonnes dug</dt><dd id="sTonnes">0</dd>
+    <dt id="lOre">Tonnes processed</dt><dd id="sOre">0</dd>
+    <dt id="lValue">Discounted value</dt><dd id="sValue">0</dd>
+  </dl>
+  <div id="legend"></div>
+</div>
+
+<div id="stock" class="panel">
+  <h1>Stockpiles</h1>
+  <div class="sub">Inventory at the end of each period, and what feeds the mill: ore sent there straight from the pit, and ore reclaimed from the stockpile. Hover a chart for each period's figures.</div>
+  <div id="piles"></div>
+  <h2>Mill feed (kt)</h2>
+  <div class="chartLegend" id="millLegend"></div>
+  <div class="chart" id="millChart"></div>
+  <div id="blends"></div>
+  <details>
+    <summary>Table</summary>
+    <table id="table"></table>
+  </details>
+</div>
+
+<div id="controls" class="panel">
+  <button id="play" class="primary">Play</button>
+  <button id="infoToggle" aria-controls="info" aria-pressed="false" title="Hide or show the information panel (i)">Hide info</button>
+  <button id="stockToggle" aria-controls="stock" aria-pressed="false" title="Hide or show the stockpile panel (s)">Hide stockpiles</button>
+  <button id="prev" title="Start of the previous period">◀ period</button>
+  <button id="next" title="End of the next period">period ▶</button>
+  <input id="slider" type="range" min="0" value="0" step="1" aria-label="Time">
+  <span id="timeLabel">Start</span>
+  <label>Speed
+    <select id="speed">
+      <option value="0.1">slow</option>
+      <option value="0.3" selected>normal</option>
+      <option value="1">fast</option>
+    </select>
+  </label>
+  <label>Show
+    <select id="mode">
+      <option value="rock">remaining rock</option>
+      <option value="dug">dug material</option>
+    </select>
+  </label>
+  <label>Colour
+    <select id="colour">
+      <option value="destination">destination</option>
+      <option value="grade">grade</option>
+      <option value="period">average period dug</option>
+    </select>
+  </label>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const D = /*__DATA__*/null;
+const N = D.i.length, T = D.T, STEPS = 100;  // slider steps per period
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const PILES = D.stockpiles || [];
+const BLENDS = D.blends || [];
+const MILL = D.mill_destination;  // destination index of the mill, for colours
+
+function ramp(stops, t) {
+  t = Math.min(1, Math.max(0, t));
+  const x = t * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(x)), f = x - i;
+  const a = stops[i], b = stops[i + 1];
+  return new THREE.Color(
+    (a[0] + (b[0] - a[0]) * f) / 255, (a[1] + (b[1] - a[1]) * f) / 255, (a[2] + (b[2] - a[2]) * f) / 255);
+}
+const VIRIDIS = [[68,1,84],[59,82,139],[33,145,140],[94,201,98],[253,231,37]];
+const PLASMA = [[13,8,135],[126,3,168],[204,71,120],[248,149,64],[240,249,33]];
+const gradeMax = D.grade.reduce((a, b) => Math.max(a, b), 0);
+const destColour = (e) => css(`--dest-${e % 6}`);
+const destName = (e) => (D.destination_names || [])[e] ?? `destination ${e}`;
+
+// cum[b][t] = fraction of block b dug by the end of period t (0 for blocks never dug).
+const M = D.dug_blocks.length;
+const slot = new Int32Array(N).fill(-1);
+D.dug_blocks.forEach((b, s) => { slot[b] = s; });
+const RAMP = 0.02;  // periods
+function dugAt(s, time) {  // fraction of dug-block s removed by continuous time in [0, T]
+  if (D.dig_time) return Math.min(1, Math.max(0, (time - D.dig_time[s]) / RAMP));
+  const row = D.dug_by_period[s];
+  if (time <= 0) return 0;
+  if (time >= T) return row[T - 1];
+  const p = Math.floor(time), f = time - p;
+  const before = p === 0 ? 0 : row[p - 1];
+  return before + (row[p] - before) * f;
+}
+function totalAt(series, time) {  // cumulative per-period total, linear within a period
+  let sum = 0;
+  for (let p = 0; p < T; p++) {
+    if (time >= p + 1) sum += series[p];
+    else { sum += series[p] * Math.max(0, time - p); break; }
+  }
+  return sum;
+}
+// Inventory, linear within a period (inflow and reclaim spread evenly over it).
+function inventoryAt(pile, time) {
+  if (time <= 0) return 0;
+  if (time >= T) return pile.inventory[T - 1];
+  const p = Math.floor(time), f = time - p;
+  const before = p === 0 ? 0 : pile.inventory[p - 1];
+  return before + (pile.inventory[p] - before) * f;
+}
+
+// Scene.
+const container = document.getElementById("view");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+container.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 2000);
+const span = Math.max(D.nx, D.ny);
+camera.position.set(span * 1.1, span * 0.85, span * 1.15);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(span * 0.08, -D.nz / 2, 0);
+controls.enableDamping = true;
+controls.update();
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const sun = new THREE.DirectionalLight(0xffffff, 0.75);
+sun.position.set(1, 2.2, 1.4);
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0xffffff, 0.25);
+fill.position.set(-1.5, 0.6, -1);
+scene.add(fill);
+
+// A unit box whose bottom face sits at y = 0, so scaling y shrinks it from the top.
+const geometry = new THREE.BoxGeometry(0.94, 1, 0.94);
+geometry.translate(0, 0.5, 0);
+const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial(), N);
+scene.add(mesh);
+const m4 = new THREE.Matrix4();
+const BLOCK_H = 0.94;
+
+// Stockpile heaps beside the pit, to scale: a block is one unit cube holding
+// D.tonnes_per_unit tonnes, and a heap is a cone at a 35° angle of repose,
+// height r tan(35°), so volume pi r^2 h / 3 = K_CONE r^3. The pad underneath
+// shows the heap's footprint at capacity (or at its largest, if unlimited).
+const TAN = Math.tan(35 * Math.PI / 180), K_CONE = Math.PI * TAN / 3;
+const radiusOf = (tonnes) => Math.cbrt(Math.max(tonnes, 0) / D.tonnes_per_unit / K_CONE);
+const heaps = PILES.map((pile) => {
+  const peak = Math.max(...pile.inventory, 0);
+  const R = Math.max(radiusOf(pile.capacity ?? peak), radiusOf(peak), 0.5);
+  return { pile, R, x: D.nx / 2 + 2 + R };
+});
+let zCursor = -D.ny / 2;
+heaps.forEach((h) => {
+  h.z = zCursor + h.R;
+  zCursor += 2 * h.R + 2;
+  const coneGeometry = new THREE.ConeGeometry(1, 1, 48);
+  coneGeometry.translate(0, 0.5, 0);
+  h.cone = new THREE.Mesh(coneGeometry, new THREE.MeshLambertMaterial());
+  h.cone.position.set(h.x, 0, h.z);
+  scene.add(h.cone);
+  h.pad = new THREE.Mesh(new THREE.CylinderGeometry(h.R, h.R, 0.08, 64), new THREE.MeshLambertMaterial());
+  h.pad.position.set(h.x, -0.04, h.z);
+  scene.add(h.pad);
+});
+function updateHeaps() {
+  heaps.forEach((h) => {
+    const r = radiusOf(inventoryAt(h.pile, time));
+    h.cone.visible = r > 0.05;
+    h.cone.scale.set(r, r * TAN, r);
+  });
+}
+function colourHeaps() {
+  heaps.forEach((h) => {
+    h.cone.material.color.set(destColour(h.pile.destination));
+    h.pad.material.color.set(css("--pad"));
+  });
+}
+
+let time = 0, mode = "rock", colourMode = "destination", playing = false;
+
+function colourOf(b) {
+  if (colourMode === "destination") {
+    const e = D.destination[b];
+    return new THREE.Color(e >= 0 ? destColour(e) : css("--waste"));
+  }
+  if (colourMode === "period") {
+    const p = D.average_period[b];
+    return p >= 0 ? ramp(PLASMA, T > 1 ? p / (T - 1) : 0) : new THREE.Color(css("--waste"));
+  }
+  return D.ore[b] ? ramp(VIRIDIS, D.grade[b] / gradeMax) : new THREE.Color(css("--waste"));
+}
+function place(b, height) {
+  // Rock left: the bottom `height` of the block. Dug material: the top `height`.
+  const x = D.i[b] - D.nx / 2 + 0.5, z = D.j[b] - D.ny / 2 + 0.5;
+  const bottom = -D.k[b] - 1 + (1 - BLOCK_H) / 2;
+  const y = mode === "rock" ? bottom : bottom + (BLOCK_H - height);
+  m4.makeScale(1, Math.max(height, 1e-6), 1);
+  m4.setPosition(x, y, z);
+  mesh.setMatrixAt(b, height > 1e-4 ? m4 : m4.makeScale(0, 0, 0));
+}
+let fullyDug = 0, partlyDug = 0;
+function update(all) {
+  fullyDug = 0; partlyDug = 0;
+  if (all) {
+    for (let b = 0; b < N; b++) if (slot[b] < 0) place(b, mode === "rock" ? BLOCK_H : 0);
+  }
+  for (let s = 0; s < M; s++) {
+    const f = dugAt(s, time);
+    if (f > 0.999) fullyDug++; else if (f > 0.001) partlyDug++;
+    place(D.dug_blocks[s], BLOCK_H * (mode === "rock" ? 1 - f : f));
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  updateHeaps();
+  updateStats();
+  updateStock();
+}
+function recolour() {
+  for (let b = 0; b < N; b++) mesh.setColorAt(b, colourOf(b));
+  mesh.instanceColor.needsUpdate = true;
+  colourHeaps();
+}
+
+// UI.
+const $ = (id) => document.getElementById(id);
+const slider = $("slider");
+const labels = D.labels || {};
+if (labels.title) { $("title").textContent = labels.title; document.title = labels.title; }
+if (labels.tonnes) $("lTonnes").textContent = labels.tonnes;
+if (labels.ore) $("lOre").textContent = labels.ore;
+if (labels.value) $("lValue").textContent = labels.value;
+slider.max = T * STEPS;
+const fmt = (v, d = 0) => v.toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+const kt = (v) => fmt(v / 1000, v !== 0 && Math.abs(v) < 10000 ? 1 : 0);
+
+function timeText() {
+  if (time <= 0) return "start";
+  if (time >= T) return `end of period ${T}`;
+  const p = Math.floor(time);
+  return `period ${p + 1}, ${Math.round((time - p) * 100)}%`;
+}
+function updateStats() {
+  $("sTime").textContent = timeText();
+  $("timeLabel").textContent = timeText().replace(/^./, (c) => c.toUpperCase());
+  $("sBlocks").textContent = fmt(fullyDug);
+  $("sPartial").textContent = fmt(partlyDug);
+  $("sTonnes").textContent = fmt(totalAt(D.tonnes, time));
+  $("sOre").textContent = fmt(totalAt(D.ore_tonnes, time));
+  $("sValue").textContent = `${fmt(totalAt(D.discounted_value, time), 0)} / ${fmt(D.lp_value, 0)}`;
+}
+function updateLegend() {
+  const L = $("legend");
+  const waste = `<span class="swatch"><i style="background:var(--waste)"></i>${colourMode === "grade" ? "waste" : "never dug"}</span>`;
+  if (colourMode === "destination") {
+    let sw = "";
+    for (let e = 0; e < D.num_destinations; e++) {
+      sw += `<span class="swatch"><i style="background:${destColour(e)}"></i>${destName(e)}</span>`;
+    }
+    L.innerHTML = `Destination receiving most of the block<br>${sw}${waste}`;
+  } else if (colourMode === "grade") {
+    const stops = VIRIDIS.map((c) => `rgb(${c})`).join(",");
+    L.innerHTML = `${labels.grade || "Ore grade (%)"}<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
+      <div class="ticks"><span>0</span><span>${fmt(gradeMax / 2, 1)}</span><span>${fmt(gradeMax, 1)}</span></div>${waste}`;
+  } else {
+    const stops = PLASMA.map((c) => `rgb(${c})`).join(",");
+    L.innerHTML = `Average period dug<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
+      <div class="ticks"><span>1</span><span>${fmt((T + 1) / 2, 1)}</span><span>${T}</span></div>${waste}`;
+  }
+}
+
+// Stockpile panel: small SVG charts over the periods, drawn once per colour
+// scheme; only the time cursor and the "future" fading move during playback.
+const SVG = "http://www.w3.org/2000/svg";
+const W = 292, H = 112, PAD = { l: 34, r: 6, t: 8, b: 18 };
+const xOf = (time) => PAD.l + (W - PAD.l - PAD.r) * time / T;
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const e = Math.pow(10, Math.floor(Math.log10(v))), m = v / e;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * e;
+}
+function el(tag, attrs, parent) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+function axes(svg, yMax) {
+  const yOf = (v) => H - PAD.b - (H - PAD.t - PAD.b) * v / yMax;
+  for (const v of [0, yMax / 2, yMax]) {
+    el("line", { x1: PAD.l, x2: W - PAD.r, y1: yOf(v), y2: yOf(v), stroke: css("--grid"), "stroke-width": 1 }, svg);
+    const label = el("text", { x: PAD.l - 4, y: yOf(v) + 3, "text-anchor": "end" }, svg);
+    label.textContent = fmt(v / 1000, yMax < 20000 ? 1 : 0);
+  }
+  // At most about ten period labels: 1 and every step-th period after it.
+  const step = Math.ceil(T / 10);
+  for (let p = 0; p < T; p++) {
+    if (p > 0 && (p + 1) % step) continue;
+    const label = el("text", { x: xOf(p + 0.5), y: H - 4, "text-anchor": "middle" }, svg);
+    label.textContent = p + 1;
+  }
+  return yOf;
+}
+// Rounded top corners only, so the bar stays anchored to its baseline.
+function barPath(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h);
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+function tooltip(chart, svg, html) {
+  const tip = document.createElement("div");
+  tip.className = "tip hidden";
+  chart.appendChild(tip);
+  const hit = el("rect", { x: PAD.l, y: 0, width: W - PAD.l - PAD.r, height: H, fill: "transparent" }, svg);
+  const hover = el("rect", { y: PAD.t, height: H - PAD.t - PAD.b, width: (W - PAD.l - PAD.r) / T, fill: css("--text"), opacity: 0 }, svg);
+  svg.insertBefore(hover, svg.firstChild);
+  const show = (event) => {
+    const box = svg.getBoundingClientRect();
+    const sx = (event.clientX - box.left) * W / box.width;
+    const p = Math.min(T - 1, Math.max(0, Math.floor((sx - PAD.l) / (W - PAD.l - PAD.r) * T)));
+    hover.setAttribute("x", xOf(p));
+    hover.setAttribute("opacity", 0.06);
+    tip.innerHTML = html(p);
+    tip.classList.remove("hidden");
+    const left = event.clientX - chart.getBoundingClientRect().left;
+    tip.style.left = `${Math.min(Math.max(0, left - tip.offsetWidth / 2), chart.clientWidth - tip.offsetWidth)}px`;
+    tip.style.top = `${-tip.offsetHeight - 4}px`;
+  };
+  hit.addEventListener("mousemove", show);
+  hit.addEventListener("mouseleave", () => { tip.classList.add("hidden"); hover.setAttribute("opacity", 0); });
+}
+const tipRow = (colour, name, value) =>
+  `<div class="row"><i style="background:${colour}"></i><span>${name}</span><span>${value}</span></div>`;
+
+let pileViews = [], millBars = [], cursors = [];
+function buildStock() {
+  pileViews = []; millBars = []; cursors = [];
+  const piles = $("piles");
+  piles.innerHTML = "";
+  PILES.forEach((pile) => {
+    const colour = destColour(pile.destination);
+    const cap = pile.capacity;
+    const peak = Math.max(...pile.inventory, 0);
+    const box = document.createElement("div");
+    box.innerHTML = `
+      <h2>${pile.name}</h2>
+      <dl class="stats">
+        <dt>Inventory now</dt><dd data-k="now">0</dd>
+        <dt>Capacity</dt><dd>${cap == null ? "unlimited" : fmt(cap) + " t"}</dd>
+        <dt>Stockpiled so far</dt><dd data-k="in">0</dd>
+        <dt>Reclaimed so far</dt><dd data-k="out">0</dd>
+        <dt>Value per tonne reclaimed</dt><dd>${fmt(pile.value, 2)}</dd>
+      </dl>
+      <div class="gauge"><span style="background:${colour}"></span></div>
+      <div class="gaugeNote"><span>0</span><span>${cap == null ? "peak " + fmt(peak) + " t" : "capacity"}</span></div>
+      <h2>Inventory (kt)</h2>
+      <div class="chart"></div>`;
+    piles.appendChild(box);
+    const chart = box.querySelector(".chart");
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img",
+      "aria-label": `${pile.name} inventory at the end of each period` }, null);
+    chart.appendChild(svg);
+    const yMax = niceMax(Math.max(peak, cap ?? 0) * 1.05);
+    const yOf = axes(svg, yMax);
+    if (cap != null) {
+      el("line", { x1: PAD.l, x2: W - PAD.r, y1: yOf(cap), y2: yOf(cap), stroke: css("--muted"),
+        "stroke-width": 1, "stroke-dasharray": "4 3" }, svg);
+      const t = el("text", { x: W - PAD.r, y: yOf(cap) - 3, "text-anchor": "end" }, svg);
+      t.textContent = "capacity";
+    }
+    const pts = [[xOf(0), yOf(0)], ...pile.inventory.map((v, p) => [xOf(p + 1), yOf(v)])];
+    const line = pts.map((q) => q.join(",")).join(" ");
+    el("polygon", { points: `${line} ${xOf(T)},${yOf(0)} ${xOf(0)},${yOf(0)}`, fill: colour, opacity: 0.15 }, svg);
+    el("polyline", { points: line, fill: "none", stroke: colour, "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+    pts.forEach(([x, y]) => el("circle", { cx: x, cy: y, r: 3, fill: colour, stroke: css("--bg"), "stroke-width": 1.5 }, svg));
+    cursors.push(el("line", { y1: PAD.t, y2: H - PAD.b, stroke: css("--text"), "stroke-width": 1, opacity: 0.5 }, svg));
+    tooltip(chart, svg, (p) => `<b>Period ${p + 1}</b>
+      ${tipRow(colour, "stockpiled", kt(pile.inflow[p]) + " kt")}
+      ${tipRow(destColour(MILL), "reclaimed", kt(pile.reclaim[p]) + " kt")}
+      <div class="row"><span>inventory at end</span><span>${kt(pile.inventory[p])} kt</span></div>`);
+    pileViews.push({ pile, box, peak });
+  });
+
+  // Mill feed: ore straight from the pit, and reclaimed ore stacked on top.
+  const millColour = destColour(MILL);
+  const series = [{ name: "from the pit", data: D.mill_direct, colour: millColour }];
+  PILES.forEach((pile) => series.push({ name: `reclaimed: ${pile.name}`, data: pile.reclaim, colour: destColour(pile.destination) }));
+  $("millLegend").innerHTML = series.map((s) => `<span class="swatch"><i style="background:${s.colour}"></i>${s.name}</span>`).join("")
+    + (D.mill_limit ? `<span class="swatch"><i style="background:none;border-top:2px dashed var(--muted);height:0;border-radius:0"></i>limit</span>` : "");
+  const chart = $("millChart");
+  chart.innerHTML = "";
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Mill feed per period" }, null);
+  chart.appendChild(svg);
+  const totals = D.mill_direct.map((v, p) => series.reduce((s, x) => s + x.data[p], 0));
+  const yMax = niceMax(Math.max(...totals, ...(D.mill_limit || [0])) * 1.05);
+  const yOf = axes(svg, yMax);
+  const slotW = (W - PAD.l - PAD.r) / T, barW = Math.min(28, slotW * 0.6);
+  for (let p = 0; p < T; p++) {
+    const group = el("g", {}, svg);
+    let base = 0;
+    const last = series.map((s) => s.data[p] > 1e-6).lastIndexOf(true);
+    series.forEach((s, i) => {
+      const v = s.data[p];
+      if (v <= 1e-6) return;
+      const y0 = yOf(base), y1 = yOf(base + v);
+      // A 2px surface gap between stacked segments.
+      const h = Math.max(0, y0 - y1 - (base > 0 ? 2 : 0));
+      const x = xOf(p) + (slotW - barW) / 2;
+      el("path", { d: i === last ? barPath(x, y1, barW, h, 4) : `M${x},${y1}h${barW}v${h}h${-barW}Z`, fill: s.colour }, group);
+      base += v;
+    });
+    // Reclaim is often a thin slice, so label it where there is any, when
+    // the bars are wide enough for labels not to collide (the tooltip has it
+    // either way).
+    const reclaimed = totals[p] - D.mill_direct[p];
+    if (reclaimed > 1e-6 && slotW >= 24) {
+      const label = el("text", { x: xOf(p + 0.5), y: yOf(totals[p]) - 4, "text-anchor": "middle" }, group);
+      label.textContent = `+${kt(reclaimed)}`;
+    }
+    if (D.mill_limit) {
+      const y = yOf(D.mill_limit[p]);
+      el("line", { x1: xOf(p) + 2, x2: xOf(p + 1) - 2, y1: y, y2: y, stroke: css("--muted"), "stroke-width": 1.5, "stroke-dasharray": "4 3" }, svg);
+    }
+    millBars.push(group);
+  }
+  cursors.push(el("line", { y1: PAD.t, y2: H - PAD.b, stroke: css("--text"), "stroke-width": 1, opacity: 0.5 }, svg));
+  tooltip(chart, svg, (p) => `<b>Period ${p + 1}</b>
+    ${series.map((s) => tipRow(s.colour, s.name, kt(s.data[p]) + " kt")).join("")}
+    <div class="row"><span>total</span><span>${kt(totals[p])} kt</span></div>
+    ${D.mill_limit ? `<div class="row"><span>limit</span><span>${kt(D.mill_limit[p])} kt</span></div>` : ""}`);
+
+  buildBlends();
+
+  // The same figures as a table.
+  const gradeText = (v) => v == null ? "–" : fmt(v, 3);
+  let rows = `<tr><th>Period</th><th>Mill from pit</th>${PILES.map((s) => `<th>${s.name}: in</th><th>out</th><th>end</th>`).join("")}`
+    + `${BLENDS.map((b) => `<th>${b.name}</th>`).join("")}</tr>`;
+  for (let p = 0; p < T; p++) {
+    rows += `<tr><td>${p + 1}</td><td>${kt(D.mill_direct[p])}</td>${PILES.map((s) =>
+      `<td>${kt(s.inflow[p])}</td><td>${kt(s.reclaim[p])}</td><td>${kt(s.inventory[p])}</td>`).join("")}`
+      + `${BLENDS.map((b) => `<td>${gradeText(b.grade[p])}</td>`).join("")}</tr>`;
+  }
+  $("table").innerHTML = rows + `<caption style="caption-side:bottom;text-align:left;color:var(--muted);padding-top:4px">kt${BLENDS.length ? "; grades are tonnage-weighted averages of the feed" : ""}</caption>`;
+  updateStock();
+}
+// Feed grade of each blend window: one point per period (none where nothing
+// is fed), with the window as a shaded band between its bounds.
+function buildBlends() {
+  const box = $("blends");
+  box.innerHTML = "";
+  BLENDS.forEach((b) => {
+    const colour = destColour(b.destination);
+    const part = document.createElement("div");
+    part.innerHTML = `<h2>${b.name}</h2>
+      <div class="chartLegend"><span class="swatch"><i style="background:${colour}"></i>feed grade</span>
+      <span class="swatch"><i style="background:${colour};opacity:0.18"></i>window</span></div>
+      <div class="chart"></div>`;
+    box.appendChild(part);
+    const chart = part.querySelector(".chart");
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${b.name} each period against its window` }, null);
+    chart.appendChild(svg);
+    const values = [...b.grade, ...(b.lower || []), ...(b.upper || [])].filter((v) => v != null);
+    if (!values.length) return;
+    let lo = Math.min(...values), hi = Math.max(...values);
+    const padding = Math.max((hi - lo) * 0.12, Math.abs(hi) * 0.02, 1e-3);
+    lo -= padding; hi += padding;
+    const yOf = (v) => H - PAD.b - (H - PAD.t - PAD.b) * (v - lo) / (hi - lo);
+    const clampY = (v) => Math.min(H - PAD.b, Math.max(PAD.t, yOf(v)));
+    for (const v of [lo, (lo + hi) / 2, hi]) {
+      el("line", { x1: PAD.l, x2: W - PAD.r, y1: yOf(v), y2: yOf(v), stroke: css("--grid"), "stroke-width": 1 }, svg);
+      const label = el("text", { x: PAD.l - 4, y: yOf(v) + 3, "text-anchor": "end" }, svg);
+      label.textContent = fmt(v, 2);
+    }
+    const step = Math.ceil(T / 10);
+    for (let p = 0; p < T; p++) {
+      if (p > 0 && (p + 1) % step) continue;
+      const label = el("text", { x: xOf(p + 0.5), y: H - 4, "text-anchor": "middle" }, svg);
+      label.textContent = p + 1;
+    }
+    for (let p = 0; p < T; p++) {
+      const top = b.upper && b.upper[p] != null ? clampY(b.upper[p]) : PAD.t;
+      const bottom = b.lower && b.lower[p] != null ? clampY(b.lower[p]) : H - PAD.b;
+      el("rect", { x: xOf(p), y: top, width: xOf(p + 1) - xOf(p), height: Math.max(0, bottom - top), fill: colour, opacity: 0.12 }, svg);
+      for (const bound of [b.upper, b.lower]) {
+        if (!bound || bound[p] == null) continue;
+        el("line", { x1: xOf(p), x2: xOf(p + 1), y1: yOf(bound[p]), y2: yOf(bound[p]), stroke: css("--muted"), "stroke-width": 1, "stroke-dasharray": "4 3" }, svg);
+      }
+    }
+    // The line breaks at periods with no feed.
+    let run = [];
+    const flush = () => {
+      if (run.length > 1) el("polyline", { points: run.join(" "), fill: "none", stroke: colour, "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+      run = [];
+    };
+    b.grade.forEach((v, p) => { if (v == null) flush(); else run.push(`${xOf(p + 0.5)},${yOf(v)}`); });
+    flush();
+    b.grade.forEach((v, p) => {
+      if (v != null) el("circle", { cx: xOf(p + 0.5), cy: yOf(v), r: 3, fill: colour, stroke: css("--bg"), "stroke-width": 1.5 }, svg);
+    });
+    cursors.push(el("line", { y1: PAD.t, y2: H - PAD.b, stroke: css("--text"), "stroke-width": 1, opacity: 0.5 }, svg));
+    const bounds = (p) => [b.lower && b.lower[p] != null ? fmt(b.lower[p], 3) : "–", b.upper && b.upper[p] != null ? fmt(b.upper[p], 3) : "–"];
+    tooltip(chart, svg, (p) => `<b>Period ${p + 1}</b>
+      ${tipRow(colour, "feed grade", b.grade[p] == null ? "no feed" : fmt(b.grade[p], 3))}
+      <div class="row"><span>window</span><span>${bounds(p).join(" – ")}</span></div>
+      <div class="row"><span>feed</span><span>${kt(b.tonnes[p])} kt</span></div>`);
+  });
+}
+function updateStock() {
+  pileViews.forEach(({ pile, box, peak }) => {
+    const now = inventoryAt(pile, time);
+    box.querySelector('[data-k="now"]').textContent = `${fmt(now)} t`;
+    box.querySelector('[data-k="in"]').textContent = `${fmt(totalAt(pile.inflow, time))} t`;
+    box.querySelector('[data-k="out"]').textContent = `${fmt(totalAt(pile.reclaim, time))} t`;
+    const full = pile.capacity ?? peak;
+    box.querySelector(".gauge span").style.width = `${full > 0 ? Math.min(100, 100 * now / full) : 0}%`;
+  });
+  cursors.forEach((c) => { c.setAttribute("x1", xOf(time)); c.setAttribute("x2", xOf(time)); });
+  millBars.forEach((g, p) => g.setAttribute("opacity", time > p ? 1 : 0.35));
+}
+
+function setTime(t) {
+  time = Math.max(0, Math.min(T, t));
+  slider.value = Math.round(time * STEPS);
+  update(false);
+}
+function setPlaying(on) {
+  playing = on;
+  $("play").textContent = on ? "Pause" : "Play";
+}
+
+// Hide / show the panels; the choice is remembered per browser. On a narrow
+// screen the two panels share the top, so showing one hides the other.
+const narrow = matchMedia("(max-width: 760px)");
+function setPanelHidden(id, button, noun, hidden, remember = true) {
+  $(id).classList.toggle("hidden", hidden);
+  $(button).textContent = `${hidden ? "Show" : "Hide"} ${noun}`;
+  $(button).setAttribute("aria-pressed", String(hidden));
+  if (remember) try { localStorage.setItem(`stockViewer.${id}Hidden`, hidden ? "1" : "0"); } catch (e) {}
+}
+function togglePanel(id) {
+  const [mine, other] = id === "info" ? [["info", "infoToggle", "info"], ["stock", "stockToggle", "stockpiles"]]
+                                      : [["stock", "stockToggle", "stockpiles"], ["info", "infoToggle", "info"]];
+  const hidden = !$(id).classList.contains("hidden");
+  setPanelHidden(...mine, hidden);
+  if (!hidden && narrow.matches) setPanelHidden(...other, true);
+}
+$("infoToggle").onclick = () => togglePanel("info");
+$("stockToggle").onclick = () => togglePanel("stock");
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+  if (e.key === "i" || e.key === "I") togglePanel("info");
+  if (e.key === "s" || e.key === "S") togglePanel("stock");
+});
+try {
+  if (localStorage.getItem("stockViewer.infoHidden") === "1") setPanelHidden("info", "infoToggle", "info", true);
+  if (localStorage.getItem("stockViewer.stockHidden") === "1") setPanelHidden("stock", "stockToggle", "stockpiles", true);
+} catch (e) {}
+if (narrow.matches && !$("info").classList.contains("hidden") && !$("stock").classList.contains("hidden")) {
+  setPanelHidden("info", "infoToggle", "info", true, false);
+}
+if (!PILES.length) { $("stock").classList.add("hidden"); $("stockToggle").classList.add("hidden"); }
+
+$("play").onclick = () => {
+  if (!playing && time >= T) setTime(0);
+  setPlaying(!playing);
+};
+slider.oninput = () => { setPlaying(false); setTime(+slider.value / STEPS); };
+$("next").onclick = () => setTime(Math.floor(time + 1e-9) + 1);
+$("prev").onclick = () => setTime(Math.ceil(time - 1e-9) - 1);
+$("mode").onchange = (e) => { mode = e.target.value; update(true); };
+$("colour").onchange = (e) => { colourMode = e.target.value; recolour(); updateLegend(); };
+
+function resize() {
+  const w = container.clientWidth, h = container.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  renderer.setClearColor(css("--bg")); recolour(); updateLegend(); buildStock();
+});
+
+renderer.setClearColor(css("--bg"));
+resize();
+recolour();
+buildStock();
+update(true);
+updateLegend();
+// ?t=2.5 opens the page at that time (in periods).
+const startTime = parseFloat(new URLSearchParams(location.search).get("t"));
+if (Number.isFinite(startTime)) setTime(startTime);
+let last = performance.now();
+(function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.1, ((now || last) - last) / 1000);
+  last = now || last;
+  if (playing) {
+    setTime(time + dt * +$("speed").value);
+    if (time >= T) setPlaying(false);
+  }
+  controls.update();
+  renderer.render(scene, camera);
+})();
+</script>
+</body>
+</html>

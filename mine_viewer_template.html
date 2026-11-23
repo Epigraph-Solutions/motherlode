@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mine Schedule Viewer</title>
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --panel: rgba(255, 255, 255, 0.92);
+    --text: #1d2330;
+    --muted: #5d6677;
+    --border: #d5d9e0;
+    --accent: #2f6fdb;
+    --waste: #9aa1ab;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #12151b;
+      --panel: rgba(28, 32, 41, 0.92);
+      --text: #e6e9ef;
+      --muted: #9aa3b2;
+      --border: #343b48;
+      --accent: #6c9cf0;
+      --waste: #6b727d;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #12151b;
+    --panel: rgba(28, 32, 41, 0.92);
+    --text: #e6e9ef;
+    --muted: #9aa3b2;
+    --border: #343b48;
+    --accent: #6c9cf0;
+    --waste: #6b727d;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  #view { position: fixed; inset: 0; }
+  .panel {
+    position: fixed;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    backdrop-filter: blur(6px);
+  }
+  #info { top: 16px; left: 16px; width: 290px; }
+  #info.hidden { display: none; }
+  button[aria-pressed="true"] { background: var(--border); }
+  #info h1 { font-size: 16px; margin: 0 0 4px; }
+  #info .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  .stats { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; font-variant-numeric: tabular-nums; }
+  .stats dt { color: var(--muted); }
+  .stats dd { margin: 0; text-align: right; }
+  #legend { margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .bar { height: 10px; border-radius: 3px; margin: 4px 0 2px; }
+  .ticks { display: flex; justify-content: space-between; }
+  .swatch { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; }
+  .swatch i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  #controls {
+    left: 16px; right: 16px; bottom: 16px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  }
+  #controls input[type=range] { flex: 1 1 240px; accent-color: var(--accent); }
+  button, select {
+    font: inherit; color: var(--text); background: transparent;
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 70px; }
+  label { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+  #timeLabel { min-width: 120px; font-variant-numeric: tabular-nums; }
+  @media (max-width: 640px) {
+    #info { left: 16px; right: 16px; width: auto; padding: 8px 10px; }
+    #legend, #info .sub { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="view"></div>
+
+<div id="info" class="panel">
+  <h1 id="title">LP mine schedule</h1>
+  <div class="sub">The BZ solution played back over time. Blocks shrink as the LP digs them, often a fraction at a time. Drag to orbit, scroll to zoom.</div>
+  <dl class="stats">
+    <dt>Time</dt><dd id="sTime">start</dd>
+    <dt>Blocks fully dug</dt><dd id="sBlocks">0</dd>
+    <dt>Blocks partly dug</dt><dd id="sPartial">0</dd>
+    <dt id="lTonnes">Tonnes dug (kt)</dt><dd id="sTonnes">0</dd>
+    <dt id="lOre">Ore processed (kt)</dt><dd id="sOre">0</dd>
+    <dt id="lValue">Discounted value ($k)</dt><dd id="sValue">0</dd>
+  </dl>
+  <div id="legend"></div>
+</div>
+
+<div id="controls" class="panel">
+  <button id="play" class="primary">Play</button>
+  <button id="infoToggle" aria-controls="info" aria-pressed="false" title="Hide or show the information panel (i)">Hide info</button>
+  <button id="prev" title="Start of the previous period">◀ period</button>
+  <button id="next" title="End of the next period">period ▶</button>
+  <input id="slider" type="range" min="0" value="0" step="1" aria-label="Time">
+  <span id="timeLabel">Start</span>
+  <label>Speed
+    <select id="speed">
+      <option value="0.1">slow</option>
+      <option value="0.3" selected>normal</option>
+      <option value="1">fast</option>
+    </select>
+  </label>
+  <label>Show
+    <select id="mode">
+      <option value="rock">remaining rock</option>
+      <option value="dug">dug material</option>
+    </select>
+  </label>
+  <label>Colour
+    <select id="colour">
+      <option value="grade">grade</option>
+      <option value="period">average period dug</option>
+    </select>
+  </label>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const D = /*__DATA__*/null;
+const N = D.i.length, T = D.T, STEPS = 100;  // slider steps per period
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function ramp(stops, t) {
+  t = Math.min(1, Math.max(0, t));
+  const x = t * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(x)), f = x - i;
+  const a = stops[i], b = stops[i + 1];
+  return new THREE.Color(
+    (a[0] + (b[0] - a[0]) * f) / 255, (a[1] + (b[1] - a[1]) * f) / 255, (a[2] + (b[2] - a[2]) * f) / 255);
+}
+const VIRIDIS = [[68,1,84],[59,82,139],[33,145,140],[94,201,98],[253,231,37]];
+const PLASMA = [[13,8,135],[126,3,168],[204,71,120],[248,149,64],[240,249,33]];
+const gradeMax = D.grade.reduce((a, b) => Math.max(a, b), 0);
+
+// cum[b][t] = fraction of block b dug by the end of period t (0 for blocks never dug).
+const M = D.dug_blocks.length;
+const slot = new Int32Array(N).fill(-1);
+D.dug_blocks.forEach((b, s) => { slot[b] = s; });
+// A block schedule (rather than an LP solution) gives each dug block a dig
+// time, period + position within the period; the block then goes in a quick
+// ramp at that time, so blocks disappear one by one in extraction order.
+const RAMP = 0.02;  // periods
+function dugAt(s, time) {  // fraction of dug-block s removed by continuous time in [0, T]
+  if (D.dig_time) return Math.min(1, Math.max(0, (time - D.dig_time[s]) / RAMP));
+  const row = D.dug_by_period[s];
+  if (time <= 0) return 0;
+  if (time >= T) return row[T - 1];
+  const p = Math.floor(time), f = time - p;
+  const before = p === 0 ? 0 : row[p - 1];
+  return before + (row[p] - before) * f;
+}
+function totalAt(series, time) {  // cumulative per-period total, linear within a period
+  let sum = 0;
+  for (let p = 0; p < T; p++) {
+    if (time >= p + 1) sum += series[p];
+    else { sum += series[p] * Math.max(0, time - p); break; }
+  }
+  return sum;
+}
+
+// Scene.
+const container = document.getElementById("view");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+container.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 2000);
+const span = Math.max(D.nx, D.ny);
+camera.position.set(span * 0.95, span * 0.8, span * 1.05);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(0, -D.nz / 2, 0);
+controls.enableDamping = true;
+controls.update();
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const sun = new THREE.DirectionalLight(0xffffff, 0.75);
+sun.position.set(1, 2.2, 1.4);
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0xffffff, 0.25);
+fill.position.set(-1.5, 0.6, -1);
+scene.add(fill);
+
+// A unit box whose bottom face sits at y = 0, so scaling y shrinks it from the top.
+const geometry = new THREE.BoxGeometry(0.94, 1, 0.94);
+geometry.translate(0, 0.5, 0);
+const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial(), N);
+scene.add(mesh);
+const m4 = new THREE.Matrix4();
+const BLOCK_H = 0.94;
+
+let time = 0, mode = "rock", colourMode = "grade", playing = false;
+
+// Destinations (PCPSP): a fixed categorical palette, validated for contrast.
+const DEST_COLOURS = ["#2f6fdb", "#e8a33d", "#3aa676", "#c2477b", "#7a5cc7", "#8c8c3a"];
+const hasDestinations = Array.isArray(D.destination) && (D.num_destinations || 1) > 1;
+function colourOf(b) {
+  if (colourMode === "destination") {
+    const e = D.destination[b];
+    return e >= 0 ? new THREE.Color(DEST_COLOURS[e % DEST_COLOURS.length]) : new THREE.Color(css("--waste"));
+  }
+  if (colourMode === "period") {
+    const p = D.average_period[b];
+    return p >= 0 ? ramp(PLASMA, T > 1 ? p / (T - 1) : 0) : new THREE.Color(css("--waste"));
+  }
+  return D.ore[b] ? ramp(VIRIDIS, D.grade[b] / gradeMax) : new THREE.Color(css("--waste"));
+}
+function place(b, height) {
+  // Rock left: the bottom `height` of the block. Dug material: the top `height`.
+  const x = D.i[b] - D.nx / 2 + 0.5, z = D.j[b] - D.ny / 2 + 0.5;
+  const bottom = -D.k[b] - 1 + (1 - BLOCK_H) / 2;
+  const y = mode === "rock" ? bottom : bottom + (BLOCK_H - height);
+  m4.makeScale(1, Math.max(height, 1e-6), 1);
+  m4.setPosition(x, y, z);
+  mesh.setMatrixAt(b, height > 1e-4 ? m4 : m4.makeScale(0, 0, 0));
+}
+let fullyDug = 0, partlyDug = 0;
+function update(all) {
+  fullyDug = 0; partlyDug = 0;
+  if (all) {
+    for (let b = 0; b < N; b++) if (slot[b] < 0) place(b, mode === "rock" ? BLOCK_H : 0);
+  }
+  for (let s = 0; s < M; s++) {
+    const f = dugAt(s, time);
+    if (f > 0.999) fullyDug++; else if (f > 0.001) partlyDug++;
+    place(D.dug_blocks[s], BLOCK_H * (mode === "rock" ? 1 - f : f));
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  updateStats();
+}
+function recolour() {
+  for (let b = 0; b < N; b++) mesh.setColorAt(b, colourOf(b));
+  mesh.instanceColor.needsUpdate = true;
+}
+
+// UI.
+const $ = (id) => document.getElementById(id);
+const slider = $("slider");
+// Optional labels from the data (the defaults are the synthetic example's units).
+const labels = D.labels || {};
+if (labels.title) { $("title").textContent = labels.title; document.title = labels.title; }
+if (labels.tonnes) $("lTonnes").textContent = labels.tonnes;
+if (labels.ore) $("lOre").textContent = labels.ore;
+if (labels.value) $("lValue").textContent = labels.value;
+slider.max = T * STEPS;
+const fmt = (v, d = 0) => v.toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+
+function timeText() {
+  if (time <= 0) return "start";
+  if (time >= T) return `end of period ${T}`;
+  const p = Math.floor(time);
+  return `period ${p + 1}, ${Math.round((time - p) * 100)}%`;
+}
+function updateStats() {
+  $("sTime").textContent = timeText();
+  $("timeLabel").textContent = timeText().replace(/^./, (c) => c.toUpperCase());
+  $("sBlocks").textContent = fmt(fullyDug);
+  $("sPartial").textContent = fmt(partlyDug);
+  $("sTonnes").textContent = fmt(totalAt(D.tonnes, time));
+  $("sOre").textContent = fmt(totalAt(D.ore_tonnes, time));
+  $("sValue").textContent = `${fmt(totalAt(D.discounted_value, time), 0)} / ${fmt(D.lp_value, 0)}`;
+}
+function updateLegend() {
+  const L = $("legend");
+  const waste = `<span class="swatch"><i style="background:var(--waste)"></i>${colourMode === "grade" ? "waste" : "never dug"}</span>`;
+  if (colourMode === "destination") {
+    let sw = "";
+    for (let e = 0; e < D.num_destinations; e++) {
+      sw += `<span class="swatch"><i style="background:${DEST_COLOURS[e % DEST_COLOURS.length]}"></i>${e}</span> `;
+    }
+    L.innerHTML = `Destination receiving most of the block<br>${sw}${waste}`;
+  } else if (colourMode === "grade") {
+    const stops = VIRIDIS.map((c) => `rgb(${c})`).join(",");
+    L.innerHTML = `${labels.grade || "Ore grade (%)"}<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
+      <div class="ticks"><span>0</span><span>${fmt(gradeMax / 2, 1)}</span><span>${fmt(gradeMax, 1)}</span></div>${waste}`;
+  } else {
+    const stops = PLASMA.map((c) => `rgb(${c})`).join(",");
+    L.innerHTML = `Average period dug<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
+      <div class="ticks"><span>1</span><span>${fmt((T + 1) / 2, 1)}</span><span>${T}</span></div>${waste}`;
+  }
+}
+if (hasDestinations) {
+  const option = document.createElement("option");
+  option.value = "destination";
+  option.textContent = "destination";
+  $("colour").appendChild(option);
+}
+function setTime(t) {
+  time = Math.max(0, Math.min(T, t));
+  slider.value = Math.round(time * STEPS);
+  update(false);
+}
+function setPlaying(on) {
+  playing = on;
+  $("play").textContent = on ? "Pause" : "Play";
+}
+
+// Hide / show the information panel; the choice is remembered per browser.
+function setInfoHidden(hidden) {
+  $("info").classList.toggle("hidden", hidden);
+  $("infoToggle").textContent = hidden ? "Show info" : "Hide info";
+  $("infoToggle").setAttribute("aria-pressed", String(hidden));
+  try { localStorage.setItem("mineViewerInfoHidden", hidden ? "1" : "0"); } catch (e) {}
+}
+$("infoToggle").onclick = () => setInfoHidden(!$("info").classList.contains("hidden"));
+window.addEventListener("keydown", (e) => {
+  if ((e.key === "i" || e.key === "I") && !e.ctrlKey && !e.metaKey && !e.altKey
+      && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) {
+    setInfoHidden(!$("info").classList.contains("hidden"));
+  }
+});
+try { if (localStorage.getItem("mineViewerInfoHidden") === "1") setInfoHidden(true); } catch (e) {}
+
+$("play").onclick = () => {
+  if (!playing && time >= T) setTime(0);
+  setPlaying(!playing);
+};
+slider.oninput = () => { setPlaying(false); setTime(+slider.value / STEPS); };
+$("next").onclick = () => setTime(Math.floor(time + 1e-9) + 1);
+$("prev").onclick = () => setTime(Math.ceil(time - 1e-9) - 1);
+$("mode").onchange = (e) => { mode = e.target.value; update(true); };
+$("colour").onchange = (e) => { colourMode = e.target.value; recolour(); updateLegend(); };
+
+function resize() {
+  const w = container.clientWidth, h = container.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  renderer.setClearColor(css("--bg")); recolour(); updateLegend();
+});
+
+renderer.setClearColor(css("--bg"));
+resize();
+recolour();
+update(true);
+updateLegend();
+let last = performance.now();
+(function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.1, ((now || last) - last) / 1000);
+  last = now || last;
+  if (playing) {
+    setTime(time + dt * +$("speed").value);
+    if (time >= T) setPlaying(false);
+  }
+  controls.update();
+  renderer.render(scene, camera);
+})();
+</script>
+</body>
+</html>
