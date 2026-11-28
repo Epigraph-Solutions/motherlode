@@ -701,6 +701,9 @@ def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_la
 
     tonnes = sum(sent[:, e, :] @ uses[e][0] for e in range(E))
     feed = sum(sent[:, e, :] @ uses[e][feed_resources].sum(axis=0) for e in range(E))
+    # Processes using the feed resources (reclaims to the plant) feed it too.
+    feeds_plant = [p for p, proc in enumerate(net.processes)
+                   if proc.use is not None and np.asarray(proc.use, dtype=np.float64)[feed_resources].sum() > 0]
     per_period_u = np.zeros(T)
     np.add.at(per_period_u, np.r_[np.tile(np.arange(T), P), [t for _, t in lp.build_columns]].astype(int),
               lp.g * np.asarray(u))
@@ -747,7 +750,7 @@ def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_la
         dug_blocks=np.flatnonzero(dug_ever).tolist(),
         dug_by_period=np.round(np.clip(X[:, dug_ever].T, 0.0, 1.0), 4).tolist(),
         tonnes=clean(tonnes),
-        ore_tonnes=clean(feed),
+        ore_tonnes=clean(feed + sum((x[p] for p in feeds_plant), np.zeros(T))),
         discounted_value=clean(value),
         num_destinations=E,
         destination=np.where(dug_ever, sent.sum(axis=0).argmax(axis=0), -1).tolist(),
@@ -762,7 +765,8 @@ def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_la
                  destination=E + next((p for p, proc in enumerate(net.processes) if proc.input == m), P + j),
                  capacity=float(net.materials[m].capacity) if np.isfinite(net.materials[m].capacity) else None,
                  value=price(m), value_label="LP value per tonne", out_label="used",
-                 inflow=clean(made[m]), reclaim=clean(used[m]), inventory=clean(held[m]), feeds_mill=False)
+                 inflow=clean(made[m]), reclaim=clean(used[m]), inventory=clean(held[m]),
+                 feeds_mill=any(net.processes[p].input == m for p in feeds_plant))
             for j, m in enumerate(storable)
         ],
         blends=[
@@ -785,7 +789,8 @@ def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_la
     )
 
 
-def demo_network(profit, uses, upper, discount, mill_scale=1.0, plant2=None, invest=None):
+def demo_network(profit, uses, upper, discount, mill_scale=1.0, plant2=None, invest=None,
+                 stockpile=None, band=(0.2, 0.5), rehandle=0.05):
     """The ``__main__`` demo on a two-destination MineLib PCPSP (waste and
     mill, resource 0 mining tonnes, then the mill's), with the mill's value
     moved into a processing network:
@@ -800,7 +805,15 @@ def demo_network(profit, uses, upper, discount, mill_scale=1.0, plant2=None, inv
     - C can be dumped (1/t) or stockpiled and reprocessed at plant 2, making
       B at the tailings' average value, less 2/t; plant 2 has capacity 0
       unless ``invest = (capex, first, last)`` builds ``plant2`` t/period
-      (default: a third of the mill's), a new resource.
+      (default: a third of the mill's), a new resource;
+    - with ``stockpile`` (a capacity in tonnes), a low-grade ore stockpile
+      (destination 3, costing what waste does at the pit) takes the blocks
+      whose mill margin per tonne lies between the ``band`` quantiles of the
+      positive margins, as ``bz_stockpiles.low_grade_stockpile`` does. Its
+      ore is reclaimed to plant A under option 1, using the band's mill time
+      per tonne, at fixed yields: B at the band's *lowest* margin per tonne
+      (so no block is worth more through the pile than milled at once) and C
+      at half its tonnes, less ``rehandle`` of that margin per tonne.
 
     Returns ``(profit, uses, lower, upper, network, names)``."""
     mill_use = [u[1:].sum() for u in uses]
@@ -851,8 +864,24 @@ def demo_network(profit, uses, upper, discount, mill_scale=1.0, plant2=None, inv
         capex, first, last = invest
         capacity = plant2 if plant2 is not None else mill_scale * mill_cap / 3
         investments.append(Investment("plant 2", plant2_r, capacity, capex, int(first), int(last)))
-    network = Network(materials, outputs, processes, investments)
     names = ["waste", "plant A option 1", "plant A option 2"]
+    if stockpile is not None:
+        per_tonne = np.where(tonnes > 0, margin / np.maximum(tonnes, 1e-12), 0.0)
+        lo, hi = np.quantile(per_tonne[per_tonne > 0], band)
+        eligible = (per_tonne >= lo) & (per_tonne <= hi)
+        reclaim_use = mill_u[:, eligible].sum(axis=1) / tonnes[eligible].sum()
+        reclaim_use[0] = 0.0  # reclaiming isn't mining
+        lg = len(materials)
+        materials.append(Material("LG ore", capacity=float(stockpile)))
+        outputs.append(Output(3, lg, np.where(eligible, tonnes, 0.0)))
+        processes.append(Process(
+            "reclaim LG ore to plant A", lg, outputs={0: 0.80 * lo / 1e3, 1: 0.5},
+            value=-rehandle * lo, use=reclaim_use,
+        ))
+        new_profit = np.column_stack([new_profit, profit[:, waste]])
+        new_uses = new_uses + [new_uses[0]]
+        names.append("low-grade stockpile")
+    network = Network(materials, outputs, processes, investments)
     return new_profit, new_uses, lower_new, upper_new, network, names
 
 
@@ -905,6 +934,8 @@ if __name__ == "__main__":
     parser.add_argument("--invest", nargs=3, type=float, metavar=("CAPEX", "FIRST", "LAST"), default=None,
                         help="plant 2 as an optional investment, built in a period FIRST..LAST")
     parser.add_argument("--plant2", type=float, default=None, help="plant 2's capacity, t/period")
+    parser.add_argument("--stockpile", type=float, default=None, metavar="TONNES",
+                        help="add a low-grade ore stockpile of this capacity (inf: unlimited)")
     parser.add_argument("--schedule", action=argparse.BooleanOptionalAction, default=True,
                         help="round to a block schedule (rounding_network.py)")
     parser.add_argument("--restarts", type=int, default=0, help="randomised TopoSort restarts per variant")
@@ -941,7 +972,7 @@ if __name__ == "__main__":
         print("No mining resource: added an unlimited tonnes resource 0")
     discount = model.discount_factors()
     profit, uses, lower, upper, network, names = demo_network(
-        model.profit, uses0, upper0, discount, args.mill_scale, args.plant2, args.invest
+        model.profit, uses0, upper0, discount, args.mill_scale, args.plant2, args.invest, args.stockpile
     )
     E = len(names)
     print(f"{model.name}: {nB} blocks, {T} periods; destinations {names}; mill x{args.mill_scale:g}")
@@ -1002,7 +1033,7 @@ if __name__ == "__main__":
     os.makedirs(out_dir, exist_ok=True)
     tag = (f"_mill{args.mill_scale:g}" if args.mill_scale != 1 else "") + (
         f"_invest{args.invest[0]:g}_{int(args.invest[1])}-{int(args.invest[2])}" if args.invest else ""
-    ) + ("_crude" if args.crude else "")
+    ) + (f"_pile{args.stockpile / 1e3:g}kt" if args.stockpile is not None else "") + ("_crude" if args.crude else "")
 
     def write_page(lp_w, z_w, u_w, mu_w, upper_w, title, suffix, investments=None, schedule=None):
         prices = rounding_network.topo_profit(lp_w, z_w, u_w, mu_w, profit, discount)[1]
