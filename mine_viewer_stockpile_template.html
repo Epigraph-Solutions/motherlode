@@ -150,13 +150,14 @@
 </div>
 
 <div id="stock" class="panel">
-  <h1>Stockpiles</h1>
-  <div class="sub">Inventory at the end of each period, and what feeds the mill: ore sent there straight from the pit, and ore reclaimed from the stockpile. Hover a chart for each period's figures.</div>
+  <h1 id="stockTitle">Stockpiles</h1>
+  <div class="sub" id="stockSub">Inventory at the end of each period, and what feeds the mill: ore sent there straight from the pit, and ore reclaimed from the stockpile. Hover a chart for each period's figures.</div>
   <div id="piles"></div>
-  <h2>Mill feed (kt)</h2>
+  <h2 id="millTitle">Mill feed (kt)</h2>
   <div class="chartLegend" id="millLegend"></div>
   <div class="chart" id="millChart"></div>
   <div id="blends"></div>
+  <div id="network"></div>
   <details>
     <summary>Table</summary>
     <table id="table"></table>
@@ -166,7 +167,7 @@
 <div id="controls" class="panel">
   <button id="play" class="primary">Play</button>
   <button id="infoToggle" aria-controls="info" aria-pressed="false" title="Hide or show the information panel (i)">Hide info</button>
-  <button id="stockToggle" aria-controls="stock" aria-pressed="false" title="Hide or show the stockpile panel (s)">Hide stockpiles</button>
+  <button id="stockToggle" aria-controls="stock" aria-pressed="false" title="Hide or show the right-hand panel (s)">Hide stockpiles</button>
   <button id="prev" title="Start of the previous period">◀ period</button>
   <button id="next" title="End of the next period">period ▶</button>
   <input id="slider" type="range" min="0" value="0" step="1" aria-label="Time">
@@ -201,6 +202,8 @@ const N = D.i.length, T = D.T, STEPS = 100;  // slider steps per period
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const PILES = D.stockpiles || [];
 const BLENDS = D.blends || [];
+const NET = D.network || null;  // processing network: materials, processes, investments
+const STOCK_NOUN = NET ? "network" : "stockpiles";  // the right panel, for its toggle
 const MILL = D.mill_destination;  // destination index of the mill, for colours
 
 function ramp(stops, t) {
@@ -485,7 +488,7 @@ function buildStock() {
         <dt>Capacity</dt><dd>${cap == null ? "unlimited" : fmt(cap) + " t"}</dd>
         <dt>Stockpiled so far</dt><dd data-k="in">0</dd>
         <dt>Reclaimed so far</dt><dd data-k="out">0</dd>
-        <dt>Value per tonne reclaimed</dt><dd>${fmt(pile.value, 2)}</dd>
+        <dt>${pile.value_label ?? "Value per tonne reclaimed"}</dt><dd>${pile.value == null ? "–" : fmt(pile.value, 2)}</dd>
       </dl>
       <div class="gauge"><span style="background:${colour}"></span></div>
       <div class="gaugeNote"><span>0</span><span>${cap == null ? "peak " + fmt(peak) + " t" : "capacity"}</span></div>
@@ -512,7 +515,7 @@ function buildStock() {
     cursors.push(el("line", { y1: PAD.t, y2: H - PAD.b, stroke: css("--text"), "stroke-width": 1, opacity: 0.5 }, svg));
     tooltip(chart, svg, (p) => `<b>Period ${p + 1}</b>
       ${tipRow(colour, "stockpiled", kt(pile.inflow[p]) + " kt")}
-      ${tipRow(destColour(MILL), "reclaimed", kt(pile.reclaim[p]) + " kt")}
+      ${tipRow(destColour(MILL), pile.out_label ?? "reclaimed", kt(pile.reclaim[p]) + " kt")}
       <div class="row"><span>inventory at end</span><span>${kt(pile.inventory[p])} kt</span></div>`);
     pileViews.push({ pile, box, peak });
   });
@@ -520,7 +523,7 @@ function buildStock() {
   // Mill feed: ore straight from the pit, and reclaimed ore stacked on top.
   const millColour = destColour(MILL);
   const series = [{ name: "from the pit", data: D.mill_direct, colour: millColour }];
-  PILES.forEach((pile) => series.push({ name: `reclaimed: ${pile.name}`, data: pile.reclaim, colour: destColour(pile.destination) }));
+  PILES.filter((pile) => pile.feeds_mill !== false).forEach((pile) => series.push({ name: `reclaimed: ${pile.name}`, data: pile.reclaim, colour: destColour(pile.destination) }));
   $("millLegend").innerHTML = series.map((s) => `<span class="swatch"><i style="background:${s.colour}"></i>${s.name}</span>`).join("")
     + (D.mill_limit ? `<span class="swatch"><i style="background:none;border-top:2px dashed var(--muted);height:0;border-radius:0"></i>limit</span>` : "");
   const chart = $("millChart");
@@ -566,6 +569,7 @@ function buildStock() {
     ${D.mill_limit ? `<div class="row"><span>limit</span><span>${kt(D.mill_limit[p])} kt</span></div>` : ""}`);
 
   buildBlends();
+  buildNetwork();
 
   // The same figures as a table.
   const gradeText = (v) => v == null ? "–" : fmt(v, 3);
@@ -641,6 +645,68 @@ function buildBlends() {
       <div class="row"><span>feed</span><span>${kt(b.tonnes[p])} kt</span></div>`);
   });
 }
+// Processing network: the build decisions, then one chart per material of
+// what the processes take of it each period (stacked bars), against what is
+// made (a dashed tick); a storable material's difference goes to its heap.
+let netBars = [];
+function buildNetwork() {
+  netBars = [];
+  const box = $("network");
+  box.innerHTML = "";
+  if (!NET) return;
+  const procColour = (i) => destColour(D.num_destinations + i);
+  if (NET.investments.length) {
+    const part = document.createElement("div");
+    part.innerHTML = `<h2>Investments</h2><dl class="stats">${NET.investments.map((inv) => {
+      const when = inv.built != null ? `built in period ${inv.built + 1}`
+        : inv.share.some((v) => v > 1e-3)
+          ? inv.share.map((v, p) => v > 1e-3 ? `${fmt(100 * v, 0)}% in ${p + 1}` : null).filter(Boolean).join(", ") + " (relaxed)"
+          : "not built";
+      return `<dt>${inv.name}</dt><dd>${when}</dd><dt>capex</dt><dd>${fmt(inv.capex, 0)}</dd>`;
+    }).join("")}</dl>`;
+    box.appendChild(part);
+  }
+  NET.materials.forEach((mat, k) => {
+    const takers = NET.processes.map((proc, i) => ({ ...proc, i })).filter((proc) => proc.input === k);
+    if (!mat.made.some((v) => v > 1e-6) && !takers.some((t) => t.flow.some((v) => v > 1e-6))) return;
+    const part = document.createElement("div");
+    part.innerHTML = `<h2>${mat.name}: where it goes (kt)</h2>
+      <div class="chartLegend">${takers.map((t) => `<span class="swatch"><i style="background:${procColour(t.i)}"></i>${t.name}</span>`).join("")}
+      <span class="swatch"><i style="background:none;border-top:2px dashed var(--muted);height:0;border-radius:0"></i>made</span>
+      ${mat.price != null ? `<span class="swatch">LP value ${fmt(mat.price, 2)}/t</span>` : ""}</div>
+      <div class="chart"></div>`;
+    box.appendChild(part);
+    const chart = part.querySelector(".chart");
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${mat.name}: use by process and amount made each period` }, null);
+    chart.appendChild(svg);
+    const totals = mat.made.map((_, p) => takers.reduce((s, t) => s + t.flow[p], 0));
+    const yMax = niceMax(Math.max(...totals, ...mat.made) * 1.05);
+    const yOf = axes(svg, yMax);
+    const slotW = (W - PAD.l - PAD.r) / T, barW = Math.min(28, slotW * 0.6);
+    for (let p = 0; p < T; p++) {
+      const group = el("g", {}, svg);
+      let base = 0;
+      const last = takers.map((t) => t.flow[p] > 1e-6).lastIndexOf(true);
+      takers.forEach((t, j) => {
+        const v = t.flow[p];
+        if (v <= 1e-6) return;
+        const y0 = yOf(base), y1 = yOf(base + v);
+        const h = Math.max(0, y0 - y1 - (base > 0 ? 2 : 0));
+        const x = xOf(p) + (slotW - barW) / 2;
+        el("path", { d: j === last ? barPath(x, y1, barW, h, 4) : `M${x},${y1}h${barW}v${h}h${-barW}Z`, fill: procColour(t.i) }, group);
+        base += v;
+      });
+      const y = yOf(mat.made[p]);
+      el("line", { x1: xOf(p) + 2, x2: xOf(p + 1) - 2, y1: y, y2: y, stroke: css("--muted"), "stroke-width": 1.5, "stroke-dasharray": "4 3" }, group);
+      netBars.push(group);
+    }
+    cursors.push(el("line", { y1: PAD.t, y2: H - PAD.b, stroke: css("--text"), "stroke-width": 1, opacity: 0.5 }, svg));
+    tooltip(chart, svg, (p) => `<b>Period ${p + 1}</b>
+      <div class="row"><span>made</span><span>${kt(mat.made[p])} kt</span></div>
+      ${takers.map((t) => tipRow(procColour(t.i), `${t.name} (${fmt(t.value, 2)}/t)`, kt(t.flow[p]) + " kt")).join("")}
+      ${mat.held ? `<div class="row"><span>held at end</span><span>${kt(mat.held[p])} kt</span></div>` : ""}`);
+  });
+}
 function updateStock() {
   pileViews.forEach(({ pile, box, peak }) => {
     const now = inventoryAt(pile, time);
@@ -652,6 +718,7 @@ function updateStock() {
   });
   cursors.forEach((c) => { c.setAttribute("x1", xOf(time)); c.setAttribute("x2", xOf(time)); });
   millBars.forEach((g, p) => g.setAttribute("opacity", time > p ? 1 : 0.35));
+  netBars.forEach((g, p) => g.setAttribute("opacity", time > p % T ? 1 : 0.35));
 }
 
 function setTime(t) {
@@ -674,8 +741,8 @@ function setPanelHidden(id, button, noun, hidden, remember = true) {
   if (remember) try { localStorage.setItem(`stockViewer.${id}Hidden`, hidden ? "1" : "0"); } catch (e) {}
 }
 function togglePanel(id) {
-  const [mine, other] = id === "info" ? [["info", "infoToggle", "info"], ["stock", "stockToggle", "stockpiles"]]
-                                      : [["stock", "stockToggle", "stockpiles"], ["info", "infoToggle", "info"]];
+  const [mine, other] = id === "info" ? [["info", "infoToggle", "info"], ["stock", "stockToggle", STOCK_NOUN]]
+                                      : [["stock", "stockToggle", STOCK_NOUN], ["info", "infoToggle", "info"]];
   const hidden = !$(id).classList.contains("hidden");
   setPanelHidden(...mine, hidden);
   if (!hidden && narrow.matches) setPanelHidden(...other, true);
@@ -689,12 +756,19 @@ window.addEventListener("keydown", (e) => {
 });
 try {
   if (localStorage.getItem("stockViewer.infoHidden") === "1") setPanelHidden("info", "infoToggle", "info", true);
-  if (localStorage.getItem("stockViewer.stockHidden") === "1") setPanelHidden("stock", "stockToggle", "stockpiles", true);
+  if (localStorage.getItem("stockViewer.stockHidden") === "1") setPanelHidden("stock", "stockToggle", STOCK_NOUN, true);
 } catch (e) {}
 if (narrow.matches && !$("info").classList.contains("hidden") && !$("stock").classList.contains("hidden")) {
   setPanelHidden("info", "infoToggle", "info", true, false);
 }
-if (!PILES.length) { $("stock").classList.add("hidden"); $("stockToggle").classList.add("hidden"); }
+if (NET) {
+  if (!$("stock").classList.contains("hidden")) $("stockToggle").textContent = "Hide network";
+  $("stockTitle").textContent = "Processing network";
+  $("stockSub").textContent = "What the plants are fed, what each material is made into and where it goes, period by period; storable materials are drawn as heaps beside the pit. Hover a chart for each period's figures.";
+  document.querySelector("#info .sub").textContent = "The schedule played back over time. Blocks shrink as they are dug, coloured by where they go; storable materials are drawn as heaps beside the pit, to scale. Drag to orbit, scroll to zoom.";
+}
+if (D.labels && D.labels.feed) $("millTitle").textContent = D.labels.feed;
+if (!PILES.length && !NET) { $("stock").classList.add("hidden"); $("stockToggle").classList.add("hidden"); }
 
 $("play").onclick = () => {
   if (!playing && time >= T) setTime(0);

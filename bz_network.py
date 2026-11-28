@@ -642,7 +642,7 @@ def candidate_patterns(lp, u, threshold=1e-3, max_candidates=12):
 def describe_pattern(network, pattern, years=None):
     parts = []
     for inv, tau in zip(network.investments, pattern):
-        when = "never" if tau is None else f"period {tau}" if years is None else f"{years[tau]}"
+        when = "never" if tau is None else f"period {tau if years is None else years[tau]}"
         parts.append(f"{inv.name}: {when}")
     return ", ".join(parts) or "no investments"
 
@@ -676,6 +676,113 @@ def print_network(lp, z, u, out=print):
         out(f"{'blend (feed grade)':38s}{head}")
         for w, blend in enumerate(net.blends):
             out(f"  {blend.name:36s}" + "".join(f"{v:12.3f}" for v in grade[w]))
+
+
+def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_label="Grade",
+                title=None, names=None, feed_resources=(1,), prices=None, investments=None):
+    """The data for ``mine_viewer_stockpile_template.html`` from a
+    ``NetworkLP`` solution: the pit's fields, the plant feed (blocks' use of
+    ``feed_resources``) against its limit, storable materials as stockpiles
+    (made in, used out, held), blend windows, and ``network``: every
+    material's made, used and held tonnes (with its LP ``prices`` per tonne,
+    if given), every process's flow, and the investments. ``investments``
+    overrides the LP's (none once builds are fixed): a list of ``(Investment,
+    build period or None)``."""
+    nB, T, E = lp.num_blocks, lp.num_periods, lp.num_destinations
+    net, P = lp.network, lp.num_processes
+    profit = np.asarray(profit, dtype=np.float64).reshape(nB, E)
+    uses = [np.asarray(x, dtype=np.float64) for x in uses]
+    feed_resources = list(feed_resources)
+    X, sent = lp.dug_by(z), lp.sent(z)
+    dug = np.diff(np.vstack([np.zeros(nB), X]), axis=0)
+    made, used, held = lp.material_balance(z, u)
+    x = lp.flows(u)
+    clean = lambda a: np.round(np.where(np.abs(a) < 1e-6, 0.0, a), 3).tolist()  # noqa: E731
+
+    tonnes = sum(sent[:, e, :] @ uses[e][0] for e in range(E))
+    feed = sum(sent[:, e, :] @ uses[e][feed_resources].sum(axis=0) for e in range(E))
+    per_period_u = np.zeros(T)
+    np.add.at(per_period_u, np.r_[np.tile(np.arange(T), P), [t for _, t in lp.build_columns]].astype(int),
+              lp.g * np.asarray(u))
+    value = discount * sum(sent[:, e, :] @ profit[:, e] for e in range(E)) + per_period_u
+    feed_limit = np.asarray(upper, dtype=np.float64)[feed_resources].sum(axis=0)
+    producing = sorted({o.destination for o in net.outputs})
+    feeding = [e for e in range(E) if uses[e][feed_resources].any()]
+    dug_ever = X[-1] > 1e-3
+    is_ore = sum((sent[:, e, :].sum(axis=0) for e in producing), np.zeros(nB)) > 1e-6
+    gi = np.unique(blocks.x, return_inverse=True)[1]
+    gj = np.unique(blocks.y, return_inverse=True)[1]
+    gk = np.unique(-blocks.z, return_inverse=True)[1]
+    block_tonnes = uses[0][0]
+    storable = [m for m, mat in enumerate(net.materials) if mat.capacity > 0]
+
+    def window(bound):
+        bound = np.broadcast_to(np.asarray(bound, dtype=np.float64), (T,))
+        return None if not np.isfinite(bound).any() else [float(v) if np.isfinite(v) else None for v in bound]
+
+    feed_tonnes, feed_grade = lp.feed(z, u)
+    shares = lp.builds(u)
+    if investments is None:
+        investments = [(inv, None) for inv in net.investments]
+        share_of = lambda i: shares[i]  # noqa: E731
+    else:
+        def share_of(i):
+            s = np.zeros(T)
+            if investments[i][1] is not None:
+                s[investments[i][1]] = 1.0
+            return s
+    built = []
+    for i, (inv, tau) in enumerate(investments):
+        s = share_of(i)
+        if tau is None and s.max(initial=0) > 1 - 1e-6:
+            tau = int(np.argmax(s))
+        built.append(dict(name=inv.name, capex=float(inv.capex), built=tau, share=np.round(s, 4).tolist()))
+    price = lambda m: None if prices is None else round(float(prices[m]), 4)  # noqa: E731
+    return dict(
+        nx=int(gi.max()) + 1, ny=int(gj.max()) + 1, nz=int(gk.max()) + 1, T=T,
+        i=gi.tolist(), j=gj.tolist(), k=gk.tolist(),
+        grade=np.round(grade, 4).tolist(),
+        ore=is_ore.astype(int).tolist(),
+        average_period=np.round(np.where(dug_ever, np.arange(T) @ dug / np.maximum(X[-1], 1e-12), -1.0), 3).tolist(),
+        dug_blocks=np.flatnonzero(dug_ever).tolist(),
+        dug_by_period=np.round(np.clip(X[:, dug_ever].T, 0.0, 1.0), 4).tolist(),
+        tonnes=clean(tonnes),
+        ore_tonnes=clean(feed),
+        discounted_value=clean(value),
+        num_destinations=E,
+        destination=np.where(dug_ever, sent.sum(axis=0).argmax(axis=0), -1).tolist(),
+        destination_names=names or [f"destination {e}" for e in range(E)],
+        mill_destination=feeding[0] if feeding else 0,
+        lp_value=float(lp.objective(z, u)),
+        tonnes_per_unit=float(np.median(block_tonnes[block_tonnes > 0])),
+        mill_direct=clean(feed),
+        mill_limit=clean(feed_limit) if np.isfinite(feed_limit).all() else None,
+        stockpiles=[
+            dict(name=net.materials[m].name,
+                 destination=E + next((p for p, proc in enumerate(net.processes) if proc.input == m), P + j),
+                 capacity=float(net.materials[m].capacity) if np.isfinite(net.materials[m].capacity) else None,
+                 value=price(m), value_label="LP value per tonne", out_label="used",
+                 inflow=clean(made[m]), reclaim=clean(used[m]), inventory=clean(held[m]), feeds_mill=False)
+            for j, m in enumerate(storable)
+        ],
+        blends=[
+            dict(name=b.name, destination=int(b.blocks[0][0]) if b.blocks else (feeding[0] if feeding else 0),
+                 lower=window(b.lower), upper=window(b.upper), tonnes=clean(feed_tonnes[w]),
+                 grade=[None if np.isnan(v) else round(float(v), 4) for v in feed_grade[w]])
+            for w, b in enumerate(net.blends)
+        ],
+        network=dict(
+            materials=[dict(name=mat.name, made=clean(made[m]), used=clean(used[m]),
+                            held=clean(held[m]) if mat.capacity > 0 else None, price=price(m))
+                       for m, mat in enumerate(net.materials)],
+            processes=[dict(name=proc.name, input=proc.input, value=float(proc.value), flow=clean(x[p]))
+                       for p, proc in enumerate(net.processes)],
+            investments=built,
+        ),
+        labels=dict(title=title or "LP schedule with a processing network", tonnes="Tonnes dug",
+                    ore="Tonnes to the plants", value="Discounted value", grade=grade_label,
+                    feed="Plant feed from the pit (kt)"),
+    )
 
 
 def demo_network(profit, uses, upper, discount, mill_scale=1.0, plant2=None, invest=None):
@@ -878,10 +985,32 @@ if __name__ == "__main__":
     lp, result = solve(network, upper)
     print_network(lp, result["z"], result["u"])
 
+    # Viewer pages, in the mine's folder.
+    import rounding_network
+
+    grade_label, grade = minelib.colour_values(args.name, instance.blocks, block_value)
+    out_dir = os.path.join(here, args.name)
+    os.makedirs(out_dir, exist_ok=True)
+    tag = (f"_mill{args.mill_scale:g}" if args.mill_scale != 1 else "") + (
+        f"_invest{args.invest[0]:g}_{int(args.invest[1])}-{int(args.invest[2])}" if args.invest else ""
+    ) + ("_crude" if args.crude else "")
+
+    def write_page(lp_w, z_w, u_w, mu_w, upper_w, title, suffix, investments=None, schedule=None):
+        prices = rounding_network.topo_profit(lp_w, z_w, u_w, mu_w, profit, discount)[1]
+        data = viewer_data(lp_w, z_w, u_w, instance.blocks, profit, uses, upper_w, discount, grade, grade_label,
+                           title=title, names=names, prices=prices, investments=investments)
+        if schedule is not None:
+            data["dig_time"] = np.round(schedule.dig_time()[data["dug_blocks"]], 6).tolist()
+        path = os.path.join(out_dir, f"{args.name}_network{tag}_{suffix}.html")
+        bzs.write_viewer(path, data)
+        print(f"Saved {path}")
+
+    relaxed = " (builds relaxed)" if network.investments else ""
+    write_page(lp, result["z"], result["u"], result["mu"], upper,
+               f"MineLib {model.name}: processing network, LP{relaxed}", "bz")
+
     round_schedule = None
     if args.schedule:
-        import rounding_network
-
         def round_schedule(lp_r, res, upper_r):
             start = perf_counter()
             schedule = rounding_network.best_schedule(
@@ -910,6 +1039,12 @@ if __name__ == "__main__":
             lp_f = build_network_lp(profit, block_arcs, uses, lower, upper_fixed, discount, fixed, base=base)
             z_s = rounding_network.schedule_to_lp(lp_f, best["schedule"].period, best["schedule"].split)
             print_network(lp_f, z_s, best["schedule"].flow)
+            # Prices from the fixed-build LP's duals, re-solved warm.
+            _, res_f = solve(fixed, upper_fixed, result.get("part"), label="Best builds' LP")
+            write_page(lp_f, z_s, best["schedule"].flow, res_f["mu"], upper_fixed,
+                       f"MineLib {model.name}: processing network, schedule ({describe_pattern(network, best['pattern'], years=range(1, T + 1))})",
+                       "schedule", investments=list(zip(network.investments, best["pattern"])),
+                       schedule=best["schedule"])
     elif round_schedule is not None:
         pricing.close()
         jl._solve_programs.cache_clear()
@@ -918,3 +1053,5 @@ if __name__ == "__main__":
         schedule = round_schedule(lp, result, upper)
         z_s = rounding_network.schedule_to_lp(lp, schedule.period, schedule.split)
         print_network(lp, z_s, schedule.flow)
+        write_page(lp, z_s, schedule.flow, result["mu"], upper,
+                   f"MineLib {model.name}: processing network, schedule", "schedule", schedule=schedule)
