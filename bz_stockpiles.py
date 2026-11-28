@@ -543,7 +543,7 @@ def run_bz(
         )
         if gap < gap_tolerance:
             break
-    return dict(z=z, u=u, mu=mu, lower=lower, upper=upper, history=history)
+    return dict(z=z, u=u, mu=mu, lower=lower, upper=upper, history=history, part=part)
 
 
 def margin_per_tonne(profit, uses):
