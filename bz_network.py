@@ -934,6 +934,13 @@ if __name__ == "__main__":
     parser.add_argument("--invest", nargs=3, type=float, metavar=("CAPEX", "FIRST", "LAST"), default=None,
                         help="plant 2 as an optional investment, built in a period FIRST..LAST")
     parser.add_argument("--plant2", type=float, default=None, help="plant 2's capacity, t/period")
+    parser.add_argument("--blend-min", type=float, default=None,
+                        help="lowest average grade of plant A's feed each period (see --grade)")
+    parser.add_argument("--blend-max", type=float, default=None,
+                        help="highest average grade of plant A's feed each period (see --grade)")
+    parser.add_argument("--grade", default=None,
+                        help="the blocks' grade for --blend-min/--blend-max: 'column:K' or 'margin' "
+                             "(default: the instance's grade column if it has one, margin otherwise)")
     parser.add_argument("--stockpile", type=float, default=None, metavar="TONNES",
                         help="add a low-grade ore stockpile of this capacity (inf: unlimited)")
     parser.add_argument("--schedule", action=argparse.BooleanOptionalAction, default=True,
@@ -982,6 +989,38 @@ if __name__ == "__main__":
     for inv in network.investments:
         print(f"  investment {inv.name}: +{np.max(inv.added):,.0f} t/period of resource {inv.resource} "
               f"for {inv.capex:,.0f}, periods {inv.first}..{inv.last}")
+
+    # Grade target on plant A's feed: blocks under either option at their
+    # own grade, plus LG ore reclaimed at the stockpile's average grade.
+    default_grade = (f"column:{minelib.GRADE_COLUMNS[args.name][1]}"
+                     if args.name in minelib.GRADE_COLUMNS else "margin")
+    if args.grade is not None and args.blend_min is None and args.blend_max is None:
+        raise SystemExit("--grade needs --blend-min and/or --blend-max")
+    if args.blend_min is not None or args.blend_max is not None:
+        grade_spec = args.grade or default_grade
+        try:
+            ore_grade, blend_label = bzs.block_grade(grade_spec, instance.blocks, model.profit, uses0)
+        except ValueError as error:
+            raise SystemExit(str(error))
+        if grade_spec == default_grade and args.name in minelib.GRADE_COLUMNS:
+            blend_label = minelib.GRADE_COLUMNS[args.name][0]
+        feed_tonnes = np.max([u[0] for u in uses0], axis=0)
+        reclaims = []
+        for p, proc in enumerate(network.processes):
+            if proc.name.startswith("reclaim"):
+                into = sum(np.asarray(o.tonnes, dtype=np.float64) for o in network.outputs if o.material == proc.input)
+                reclaims.append((p, float(into @ ore_grade / max(into.sum(), 1e-12))))
+        network.blends.append(NetworkBlend(
+            f"Plant A feed: {blend_label.lower()}",
+            blocks=[(1, ore_grade, feed_tonnes), (2, ore_grade, feed_tonnes)],
+            processes=reclaims,
+            lower=-np.inf if args.blend_min is None else args.blend_min,
+            upper=np.inf if args.blend_max is None else args.blend_max,
+        ))
+        fed = (feed_tonnes > 0) & (bzs.margin_per_tonne(model.profit, uses0) > 0)  # worth milling
+        print(f"Grade target on plant A's feed, {grade_spec}: in [{network.blends[0].lower}, {network.blends[0].upper}]; "
+              f"ore blocks {np.percentile(ore_grade[fed], 5):.3g} (5%) to {np.percentile(ore_grade[fed], 95):.3g} (95%)"
+              + "".join(f"; LG ore reclaims at {g:.3f}" for _, g in reclaims))
 
     # Partition seeds: nested pits on each block's best value through the
     # network at the LP-free guess of B at 1000 and C at nothing.
@@ -1033,7 +1072,11 @@ if __name__ == "__main__":
     os.makedirs(out_dir, exist_ok=True)
     tag = (f"_mill{args.mill_scale:g}" if args.mill_scale != 1 else "") + (
         f"_invest{args.invest[0]:g}_{int(args.invest[1])}-{int(args.invest[2])}" if args.invest else ""
-    ) + (f"_pile{args.stockpile / 1e3:g}kt" if args.stockpile is not None else "") + ("_crude" if args.crude else "")
+    ) + (f"_pile{args.stockpile / 1e3:g}kt" if args.stockpile is not None else "") + (
+        "_blend{}-{}".format("" if args.blend_min is None else f"{args.blend_min:g}",
+                             "" if args.blend_max is None else f"{args.blend_max:g}")
+        if args.blend_min is not None or args.blend_max is not None else ""
+    ) + ("_crude" if args.crude else "")
 
     def write_page(lp_w, z_w, u_w, mu_w, upper_w, title, suffix, investments=None, schedule=None):
         prices = rounding_network.topo_profit(lp_w, z_w, u_w, mu_w, profit, discount)[1]
