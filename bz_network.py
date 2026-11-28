@@ -930,6 +930,15 @@ if __name__ == "__main__":
     nB, T = model.num_blocks, model.num_periods
     uses0 = [C.T.toarray() for C in model.coefficients]
     lower0, upper0 = model.limit_arrays()
+    # The demo expects resource 0 to be mining tonnes, used by every
+    # destination; some instances (McLaughlin) only have a mill, so add an
+    # unlimited tonnes row, as bz_stockpiles.py does.
+    if any(not u[0].any() for u in uses0):
+        tonnes = np.max([u[0] for u in uses0], axis=0)
+        uses0 = [np.vstack([tonnes, u]) for u in uses0]
+        no_limit = np.full((1, upper0.shape[1]), np.inf)
+        upper0, lower0 = np.vstack([no_limit, upper0]), np.vstack([-no_limit, lower0])
+        print("No mining resource: added an unlimited tonnes resource 0")
     discount = model.discount_factors()
     profit, uses, lower, upper, network, names = demo_network(
         model.profit, uses0, upper0, discount, args.mill_scale, args.plant2, args.invest
