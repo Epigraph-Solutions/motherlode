@@ -789,8 +789,43 @@ def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_la
     )
 
 
+def pile_grade_blends(network, name, blocks, grade, lower=-np.inf, upper=np.inf, mode="worst"):
+    """Grade-target ``NetworkBlend`` rows on a feed of ``blocks`` (a list of
+    ``(destination, grade, tonnes)``) plus every process named "reclaim ..."
+    (taking a pile filled by ``Output``s), each pile counted at one grade.
+    ``mode="average"``: the tonnage-weighted average of the blocks the pile
+    can take (as ``bz_stockpiles``), which the LP can exploit by filling the
+    pile with its worst blocks. ``mode="worst"``: per limit, the pile's
+    lowest grade for ``lower`` and its highest for ``upper`` (one row set
+    each), so the assumed grade can never flatter the feed; with narrow
+    grade bins (``demo_network(bins=, bin_grade=)``) this costs little."""
+    grade = np.asarray(grade, dtype=np.float64)
+    sides = []
+    if np.isfinite(np.asarray(lower, dtype=np.float64)).any():
+        sides.append(("min", lower, -np.inf, np.min))
+    if np.isfinite(np.asarray(upper, dtype=np.float64)).any():
+        sides.append(("max", -np.inf, upper, np.max))
+    if mode == "average" or len(sides) < 2:
+        sides = [("", lower, upper, None)] if mode == "average" else sides
+    blends = []
+    for tag, lo, hi, pick in sides:
+        reclaims = []
+        for p, proc in enumerate(network.processes):
+            if not proc.name.startswith("reclaim"):
+                continue
+            into = sum(np.asarray(o.tonnes, dtype=np.float64) for o in network.outputs if o.material == proc.input)
+            if mode == "average" or pick is None:
+                g = float(into @ grade / max(into.sum(), 1e-12))
+            else:
+                g = float(pick(grade[into > 0]))
+            reclaims.append((p, g))
+        label = name if mode == "average" or len(sides) == 1 else f"{name} ({tag})"
+        blends.append(NetworkBlend(label, blocks=list(blocks), processes=reclaims, lower=lo, upper=hi))
+    return blends
+
+
 def demo_network(profit, uses, upper, discount, mill_scale=1.0, plant2=None, invest=None,
-                 stockpile=None, band=(0.2, 0.5), rehandle=0.05):
+                 stockpile=None, band=(0.2, 0.5), rehandle=0.05, bins=1, bin_grade=None):
     """The ``__main__`` demo on a two-destination MineLib PCPSP (waste and
     mill, resource 0 mining tonnes, then the mill's), with the mill's value
     moved into a processing network:
@@ -813,7 +848,13 @@ def demo_network(profit, uses, upper, discount, mill_scale=1.0, plant2=None, inv
       ore is reclaimed to plant A under option 1, using the band's mill time
       per tonne, at fixed yields: B at the band's *lowest* margin per tonne
       (so no block is worth more through the pile than milled at once) and C
-      at half its tonnes, less ``rehandle`` of that margin per tonne.
+      at half its tonnes, less ``rehandle`` of that margin per tonne;
+    - with ``bins > 1``, the band is split into that many piles
+      (destinations 3, 4, ...) at quantiles of ``bin_grade`` (the grade a
+      grade target uses; margin per tonne if ``None``), each its own
+      material holding ``stockpile / bins`` and reclaimed at its own lowest
+      margin, so the blocks in a pile differ less from what the pile is
+      assumed to be (see ``pile_grade_blends``).
 
     Returns ``(profit, uses, lower, upper, network, names)``."""
     mill_use = [u[1:].sum() for u in uses]
@@ -868,19 +909,28 @@ def demo_network(profit, uses, upper, discount, mill_scale=1.0, plant2=None, inv
     if stockpile is not None:
         per_tonne = np.where(tonnes > 0, margin / np.maximum(tonnes, 1e-12), 0.0)
         lo, hi = np.quantile(per_tonne[per_tonne > 0], band)
-        eligible = (per_tonne >= lo) & (per_tonne <= hi)
-        reclaim_use = mill_u[:, eligible].sum(axis=1) / tonnes[eligible].sum()
-        reclaim_use[0] = 0.0  # reclaiming isn't mining
-        lg = len(materials)
-        materials.append(Material("LG ore", capacity=float(stockpile)))
-        outputs.append(Output(3, lg, np.where(eligible, tonnes, 0.0)))
-        processes.append(Process(
-            "reclaim LG ore to plant A", lg, outputs={0: 0.80 * lo / 1e3, 1: 0.5},
-            value=-rehandle * lo, use=reclaim_use,
-        ))
-        new_profit = np.column_stack([new_profit, profit[:, waste]])
-        new_uses = new_uses + [new_uses[0]]
-        names.append("low-grade stockpile")
+        in_band = (per_tonne >= lo) & (per_tonne <= hi)
+        key, key_name = (per_tonne, "/t") if bin_grade is None else (np.asarray(bin_grade, dtype=np.float64), "")
+        edges = np.quantile(key[in_band], np.linspace(0, 1, bins + 1))
+        for k in range(bins):
+            k_lo, k_hi = edges[k], edges[k + 1]
+            eligible = in_band & (key >= k_lo) & ((key < k_hi) if k < bins - 1 else (key <= k_hi))
+            if not eligible.any():
+                continue
+            b_lo = float(per_tonne[eligible].min())  # the bin's lowest margin per tonne
+            reclaim_use = mill_u[:, eligible].sum(axis=1) / tonnes[eligible].sum()
+            reclaim_use[0] = 0.0  # reclaiming isn't mining
+            label = "LG ore" if bins == 1 else f"LG ore bin {k + 1}"
+            lg = len(materials)
+            materials.append(Material(label, capacity=float(stockpile) / bins))
+            outputs.append(Output(len(names), lg, np.where(eligible, tonnes, 0.0)))
+            processes.append(Process(
+                f"reclaim {label} to plant A", lg, outputs={0: 0.80 * b_lo / 1e3, 1: 0.5},
+                value=-rehandle * b_lo, use=reclaim_use,
+            ))
+            new_profit = np.column_stack([new_profit, profit[:, waste]])
+            new_uses = new_uses + [new_uses[0]]
+            names.append("low-grade stockpile" if bins == 1 else f"LG stockpile {k + 1} ({k_lo:.2f}–{k_hi:.2f}{key_name})")
     network = Network(materials, outputs, processes, investments)
     return new_profit, new_uses, lower_new, upper_new, network, names
 
@@ -943,6 +993,12 @@ if __name__ == "__main__":
                              "(default: the instance's grade column if it has one, margin otherwise)")
     parser.add_argument("--stockpile", type=float, default=None, metavar="TONNES",
                         help="add a low-grade ore stockpile of this capacity (inf: unlimited)")
+    parser.add_argument("--stockpile-bins", type=int, default=1, metavar="N",
+                        help="split the stockpile into N bins, each holding TONNES / N: by the "
+                             "--grade grade with a grade target, by margin per tonne otherwise")
+    parser.add_argument("--pile-grade", choices=["worst", "average"], default="worst",
+                        help="grade each pile counts at in a grade target: per limit its lowest "
+                             "(minimum) or highest (maximum) block grade, or its average")
     parser.add_argument("--schedule", action=argparse.BooleanOptionalAction, default=True,
                         help="round to a block schedule (rounding_network.py)")
     parser.add_argument("--restarts", type=int, default=0, help="randomised TopoSort restarts per variant")
@@ -978,9 +1034,25 @@ if __name__ == "__main__":
         upper0, lower0 = np.vstack([no_limit, upper0]), np.vstack([-no_limit, lower0])
         print("No mining resource: added an unlimited tonnes resource 0")
     discount = model.discount_factors()
+    default_grade = (f"column:{minelib.GRADE_COLUMNS[args.name][1]}"
+                     if args.name in minelib.GRADE_COLUMNS else "margin")
+    if args.grade is not None and args.blend_min is None and args.blend_max is None:
+        raise SystemExit("--grade needs --blend-min and/or --blend-max")
+    ore_grade = None
+    if args.blend_min is not None or args.blend_max is not None:
+        grade_spec = args.grade or default_grade
+        try:
+            ore_grade, blend_label = bzs.block_grade(grade_spec, instance.blocks, model.profit, uses0)
+        except ValueError as error:
+            raise SystemExit(str(error))
+        if grade_spec == default_grade and args.name in minelib.GRADE_COLUMNS:
+            blend_label = minelib.GRADE_COLUMNS[args.name][0]
     profit, uses, lower, upper, network, names = demo_network(
-        model.profit, uses0, upper0, discount, args.mill_scale, args.plant2, args.invest, args.stockpile
+        model.profit, uses0, upper0, discount, args.mill_scale, args.plant2, args.invest, args.stockpile,
+        bins=args.stockpile_bins, bin_grade=ore_grade,
     )
+    if args.stockpile_bins > 1 and args.stockpile is None:
+        raise SystemExit("--stockpile-bins needs --stockpile")
     E = len(names)
     print(f"{model.name}: {nB} blocks, {T} periods; destinations {names}; mill x{args.mill_scale:g}")
     for proc in network.processes:
@@ -991,36 +1063,24 @@ if __name__ == "__main__":
               f"for {inv.capex:,.0f}, periods {inv.first}..{inv.last}")
 
     # Grade target on plant A's feed: blocks under either option at their
-    # own grade, plus LG ore reclaimed at the stockpile's average grade.
-    default_grade = (f"column:{minelib.GRADE_COLUMNS[args.name][1]}"
-                     if args.name in minelib.GRADE_COLUMNS else "margin")
-    if args.grade is not None and args.blend_min is None and args.blend_max is None:
-        raise SystemExit("--grade needs --blend-min and/or --blend-max")
-    if args.blend_min is not None or args.blend_max is not None:
-        grade_spec = args.grade or default_grade
-        try:
-            ore_grade, blend_label = bzs.block_grade(grade_spec, instance.blocks, model.profit, uses0)
-        except ValueError as error:
-            raise SystemExit(str(error))
-        if grade_spec == default_grade and args.name in minelib.GRADE_COLUMNS:
-            blend_label = minelib.GRADE_COLUMNS[args.name][0]
+    # own grade, plus reclaimed LG ore at each pile's assumed grade
+    # (--pile-grade: worst per limit, or the pile's average).
+    if ore_grade is not None:
         feed_tonnes = np.max([u[0] for u in uses0], axis=0)
-        reclaims = []
-        for p, proc in enumerate(network.processes):
-            if proc.name.startswith("reclaim"):
-                into = sum(np.asarray(o.tonnes, dtype=np.float64) for o in network.outputs if o.material == proc.input)
-                reclaims.append((p, float(into @ ore_grade / max(into.sum(), 1e-12))))
-        network.blends.append(NetworkBlend(
-            f"Plant A feed: {blend_label.lower()}",
-            blocks=[(1, ore_grade, feed_tonnes), (2, ore_grade, feed_tonnes)],
-            processes=reclaims,
+        network.blends.extend(pile_grade_blends(
+            network, f"Plant A feed: {blend_label.lower()}",
+            [(1, ore_grade, feed_tonnes), (2, ore_grade, feed_tonnes)], ore_grade,
             lower=-np.inf if args.blend_min is None else args.blend_min,
             upper=np.inf if args.blend_max is None else args.blend_max,
+            mode=args.pile_grade,
         ))
         fed = (feed_tonnes > 0) & (bzs.margin_per_tonne(model.profit, uses0) > 0)  # worth milling
-        print(f"Grade target on plant A's feed, {grade_spec}: in [{network.blends[0].lower}, {network.blends[0].upper}]; "
-              f"ore blocks {np.percentile(ore_grade[fed], 5):.3g} (5%) to {np.percentile(ore_grade[fed], 95):.3g} (95%)"
-              + "".join(f"; LG ore reclaims at {g:.3f}" for _, g in reclaims))
+        print(f"Grade target on plant A's feed, {grade_spec}: in [{args.blend_min}, {args.blend_max}]; "
+              f"ore blocks {np.percentile(ore_grade[fed], 5):.3g} (5%) to {np.percentile(ore_grade[fed], 95):.3g} (95%)")
+        for blend in network.blends:
+            if blend.processes:
+                print(f"  {blend.name}: piles counted at "
+                      + ", ".join(f"{g:.3f}" for _, g in blend.processes))
 
     # Partition seeds: nested pits on each block's best value through the
     # network at the LP-free guess of B at 1000 and C at nothing.
@@ -1073,6 +1133,8 @@ if __name__ == "__main__":
     tag = (f"_mill{args.mill_scale:g}" if args.mill_scale != 1 else "") + (
         f"_invest{args.invest[0]:g}_{int(args.invest[1])}-{int(args.invest[2])}" if args.invest else ""
     ) + (f"_pile{args.stockpile / 1e3:g}kt" if args.stockpile is not None else "") + (
+        f"x{args.stockpile_bins}" if args.stockpile is not None and args.stockpile_bins > 1 else ""
+    ) + (
         "_blend{}-{}".format("" if args.blend_min is None else f"{args.blend_min:g}",
                              "" if args.blend_max is None else f"{args.blend_max:g}")
         if args.blend_min is not None or args.blend_max is not None else ""
