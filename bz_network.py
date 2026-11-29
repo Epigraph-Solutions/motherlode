@@ -762,7 +762,10 @@ def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_la
         mill_limit=clean(feed_limit) if np.isfinite(feed_limit).all() else None,
         stockpiles=[
             dict(name=net.materials[m].name,
-                 destination=E + next((p for p, proc in enumerate(net.processes) if proc.input == m), P + j),
+                 # The destination whose blocks make this material, so the
+                 # heap is coloured like the blocks sent to it.
+                 destination=next((o.destination for o in net.outputs if o.material == m),
+                                  E + next((p for p, proc in enumerate(net.processes) if proc.input == m), P + j)),
                  capacity=float(net.materials[m].capacity) if np.isfinite(net.materials[m].capacity) else None,
                  value=price(m), value_label="LP value per tonne", out_label="used",
                  inflow=clean(made[m]), reclaim=clean(used[m]), inventory=clean(held[m]),
