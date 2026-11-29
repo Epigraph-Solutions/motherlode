@@ -1015,7 +1015,7 @@ if __name__ == "__main__":
     pad_master = bz.set_master_buckets(args.master_buckets)
     data = args.data or os.path.join(here, "data", "minelib", args.name)
 
-    jo.configure_jax("float16" if args.crude else "float64")
+    jo.configure_jax("float32" if args.crude else "float64")
     master_tol = 1e-3 if args.crude else 1e-7
     MASTER_TOLERANCE = dict(primal_feasibility_tolerance=master_tol, dual_feasibility_tolerance=master_tol,
                             dual_gap_tolerance=master_tol)
@@ -1107,7 +1107,7 @@ if __name__ == "__main__":
         print(f"{label}: {lp.n} block variables, {len(lp.g)} flow/build variables, {len(lp.d)} rows")
         start = perf_counter()
         result = bzs.run_bz(lp, start_part if part is None else part, pricing, MASTER_TOLERANCE,
-                            gap_tolerance=GAP_TOLERANCE, crossover=ACCURATE, exact_pricing=ACCURATE,
+                            gap_tolerance=GAP_TOLERANCE, crossover=False, exact_pricing=ACCURATE,
                             pad_master=pad_master)
         print(f"BZ: {result['lower']:,.0f} (bound {result['upper']:,.0f}) in {perf_counter() - start:.1f}s, "
               f"max violation {lp.violation(result['z'], result['u']):.1e}")
