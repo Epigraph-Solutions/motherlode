@@ -478,8 +478,10 @@ def run_bz(
 ):
     """``bz.run_bz`` for a ``StockpileLP``: the same loop, but the master also
     chooses the reclaims, and the upper bound is ``max_z (cost - Dᵀmu)ᵀz +
-    max_u (g - Fᵀmu)ᵀu + muᵀd``. Returns ``z``, ``u``, ``mu``, the bounds and
-    the history."""
+    max_u (g - Fᵀmu)ᵀu + muᵀd``. Returns ``z``, ``u``, ``mu``, the bounds,
+    the history and ``priced``: each priced ``(mu, bound on max_z (cost -
+    Dᵀmu)ᵀz)``, so the bound can be re-evaluated for another ``d``, ``g`` or
+    ``u_upper`` (another right-hand side) without pricing again."""
     exact = getattr(pricing, "exact", None) if exact_pricing else None
     log(
         f"{'iter':>4} {'lower':>15} {'upper':>15} {'gap':>9} {'groups':>7} {'pricing':>8} {'master':>8}"
@@ -490,6 +492,7 @@ def run_bz(
     )
     lower, upper = lp.objective(z, u), np.inf
     history = [dict(lower=lower, upper=np.nan, groups=num_groups)]
+    priced = []
     log(
         f"{0:4d} {lower:15,.1f} {'':>15} {'':>9} {num_groups:7d} {'':>8} {perf_counter() - start:7.2f}s"
     )
@@ -511,6 +514,7 @@ def run_bz(
                 gap = (upper - lower) / abs(upper)
                 new_part = bz.refine(part, y) if gap >= gap_tolerance else part
                 marker = "*"
+        priced.append((mu, y_bound))
         pricing_time = perf_counter() - start
         if gap < gap_tolerance:
             history.append(dict(lower=lower, upper=upper, groups=num_groups))
@@ -543,7 +547,7 @@ def run_bz(
         )
         if gap < gap_tolerance:
             break
-    return dict(z=z, u=u, mu=mu, lower=lower, upper=upper, history=history, part=part)
+    return dict(z=z, u=u, mu=mu, lower=lower, upper=upper, history=history, part=part, priced=priced)
 
 
 def margin_per_tonne(profit, uses):

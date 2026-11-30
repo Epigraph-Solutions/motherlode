@@ -29,7 +29,8 @@ it or dump it. Everything after the pit is linear and continuous:
   build is binary, so the LP holds its relaxation: ``build[i, tau] in [0,
   1]``, ``sum_tau build[i, tau] <= 1``, and each later period's capacity
   grows by ``added * build``. That LP is still BZ's, and its value is an
-  upper bound; ``best_investments`` turns it into build decisions.
+  upper bound; ``best_investments`` turns it into build decisions, by
+  branch and bound over the build patterns on bounds from its duals.
 - ``NetworkBlend``: a grade window on any feed, blocks sent to some
   destinations (block grades) and processes' inputs (each at its material's
   nominal grade), as ``bz_stockpiles.BlendWindow``.
@@ -57,7 +58,7 @@ plant 2 is an optional investment.
 
     python bz_network.py [name] [data directory] [--mill-scale 0.6]
                          [--invest CAPEX FIRST LAST] [--plant2 TONNES] [--crude]
-                         [--restarts N] [--no-schedule] [--max-candidates 12]
+                         [--restarts N] [--no-schedule] [--max-solves 12]
 """
 
 import itertools
@@ -613,30 +614,81 @@ def fix_investments(network, upper, discount, pattern):
     return replace(network, investments=[]), upper, spent
 
 
-def candidate_patterns(lp, u, threshold=1e-3, max_candidates=12):
-    """Build patterns worth trying from the relaxation's builds ``u``: for
-    each investment, never and every period it builds a share > ``threshold``
-    of (plus the period it builds most of, and its cumulative-median period,
-    so a share spread thin over many periods still gives a candidate).
-    Patterns are the product over investments, best-supported first, at most
-    ``max_candidates``."""
+def all_patterns(lp, u):
+    """Every build pattern (each investment never, or in a period of its
+    window) with its support in the relaxation's builds ``u``: the product
+    over investments of the share built in that period (``1 - total`` for
+    never). The support only orders patterns whose bounds tie."""
     shares = lp.builds(u)
     options = []
     for i, inv in enumerate(lp.network.investments):
-        s = shares[i]
-        periods = set(np.flatnonzero(s > threshold).tolist())
-        total = s.sum()
-        if total > threshold:
-            periods.add(int(np.argmax(s)))
-            periods.add(int(np.searchsorted(np.cumsum(s), total / 2)))
-        weighted = sorted(periods, key=lambda t: -s[t])
-        weighted = [(t, s[t]) for t in weighted] + [(None, 1.0 - total)]
-        options.append(sorted(weighted, key=lambda x: -x[1]))
-    patterns = sorted(
-        itertools.product(*options),
-        key=lambda combo: -np.prod([max(w, 1e-9) for _, w in combo]),
-    )
-    return [tuple(t for t, _ in combo) for combo in patterns[:max_candidates]]
+        last = lp.num_periods - 1 if inv.last is None else inv.last
+        options.append([(None, 1.0 - shares[i].sum())] + [(t, shares[i, t]) for t in range(inv.first, last + 1)])
+    return {
+        tuple(t for t, _ in combo): float(np.prod([max(w, 1e-9) for _, w in combo]))
+        for combo in itertools.product(*options)
+    }
+
+
+class PatternBounds:
+    """Upper bounds on each build pattern's LP value (after its capex)
+    without solving it, from duals BZ has already priced.
+
+    BZ's bound for duals ``mu >= 0`` is ``max_z (cost - Dᵀmu)ᵀz + max_u (g -
+    Fᵀmu)⁺ᵀu_upper + muᵀd``, valid for any ``mu``. Fixing a pattern keeps
+    ``D`` and the flows' ``g`` and ``F``; it drops the build columns and
+    rows, raises the built resource's upper limits (``d``) from the build
+    period on and with them the flows' ``u_upper``. So each priced ``(mu,
+    pricing bound)``, from the relaxation (build rows' duals dropped) or any
+    fixed solve, bounds every pattern at the cost of a few dot products, and
+    a pattern's bound is the least over all of them."""
+
+    def __init__(self, lp, uses, upper, discount):
+        self.network, self.uses, self.upper, self.discount = lp.network, uses, upper, discount
+        self.T = lp.num_periods
+        self.keep = np.flatnonzero([label[0] != "build" for label in lp.labels])
+        self.labels = [lp.labels[i] for i in self.keep]
+        self.row = {label: k for k, label in enumerate(self.labels)}
+        nx = lp.num_processes * self.T
+        self.F = lp.F[self.keep][:, :nx].tocsc()
+        self.g = lp.g[:nx]
+        self.d = lp.d[self.keep]
+        self.duals = []  # (mu on the kept rows, pricing bound)
+        self.rhs = {}
+        self.best = {}  # pattern -> (bound, number of duals folded in)
+
+    def add(self, result, relaxed=False):
+        for mu, priced in result["priced"]:
+            mu = np.asarray(mu)[self.keep] if relaxed else np.asarray(mu)
+            if len(mu) != len(self.d):
+                raise ValueError("duals for different rows")
+            self.duals.append((mu, float(priced)))
+
+    def pattern_rhs(self, pattern):
+        """``d``, the flows' ``u_upper`` and the capex spent with ``pattern``
+        fixed, as ``build_network_lp`` of the fixed network has them."""
+        if pattern not in self.rhs:
+            fixed, upper, spent = fix_investments(self.network, self.upper, self.discount, pattern)
+            d = self.d.copy()
+            for r, t in zip(*np.nonzero(upper != self.upper)):
+                d[self.row[("resource", int(r), int(t), +1)]] = upper[r, t]
+            u_upper = process_limits(fixed, self.uses, upper, self.T).ravel()
+            self.rhs[pattern] = d, u_upper, spent
+        return self.rhs[pattern]
+
+    def bound(self, pattern):
+        value, seen = self.best.get(pattern, (np.inf, 0))
+        if seen < len(self.duals):
+            d, u_upper, spent = self.pattern_rhs(pattern)
+            for mu, priced in self.duals[seen:]:
+                flows = np.maximum(self.g - self.F.T @ mu, 0.0) @ u_upper
+                value = min(value, priced + mu @ d + flows - spent)
+            self.best[pattern] = value, len(self.duals)
+        return value
+
+    def tighten(self, pattern, value):
+        """A bound from elsewhere (a fixed solve's own)."""
+        self.best[pattern] = min(self.bound(pattern), value), len(self.duals)
 
 
 def describe_pattern(network, pattern, years=None):
@@ -938,32 +990,59 @@ def demo_network(profit, uses, upper, discount, mill_scale=1.0, plant2=None, inv
     return new_profit, new_uses, lower_new, upper_new, network, names
 
 
-def best_investments(solve, round_schedule, lp, result, discount, max_candidates=12, log=print):
-    """Turn the relaxed LP's builds into decisions: for each candidate
-    pattern (``candidate_patterns``), fix the builds (``fix_investments``),
+def best_investments(solve, round_schedule, lp, result, discount, uses, upper, max_solves=12, log=print):
+    """Turn the relaxed LP's builds into decisions by branch and bound over
+    the build patterns: every pattern has an upper bound on its LP value
+    (``PatternBounds``, from the relaxation's duals at first). Take the
+    pattern with the highest bound, fix its builds (``fix_investments``),
     solve that LP with ``solve(network, upper, part)`` (BZ, warm-started from
-    the relaxation's partition) and round it with ``round_schedule(lp,
-    result)`` (``None`` to skip: patterns are then ranked by LP value).
-    Returns the list of tries, best first."""
-    tries = []
-    for pattern in candidate_patterns(lp, result["u"], max_candidates=max_candidates):
-        log(f"\n--- builds: {describe_pattern(lp.network, pattern)} ---")
+    the relaxation's partition) and fold its duals into every pattern's
+    bound; round it with ``round_schedule(lp, result, upper)`` only if its
+    own bound beats the best schedule so far (``None`` to skip rounding:
+    patterns are then ranked by LP value). Stop when no pattern left can beat
+    the best, or after ``max_solves`` fixed solves.
+
+    Returns ``(tries, open_bounds)``: the solved patterns, best first, and
+    the bound of each pattern not solved (none above the best value unless
+    ``max_solves`` stopped the search)."""
+    bounds = PatternBounds(lp, uses, upper, discount)
+    bounds.add(result, relaxed=True)
+    support = all_patterns(lp, result["u"])
+    remaining = set(support)
+    incumbent, tries = -np.inf, []
+    while remaining and len(tries) < max_solves:
+        pattern = max(remaining, key=lambda p: (bounds.bound(p), support[p]))
+        if bounds.bound(pattern) <= incumbent:
+            break
+        remaining.discard(pattern)
+        log(f"\n--- builds: {describe_pattern(lp.network, pattern)} "
+            f"(bound {bounds.bound(pattern):,.0f}, best so far {incumbent:,.0f}) ---")
         fixed, upper_fixed, spent = solve.fix(pattern)
         start = perf_counter()
         lp_f, res_f = solve(fixed, upper_fixed, result.get("part"))
-        lp_value = res_f["lower"] - spent
-        log(f"LP {lp_value:,.0f} (bound {res_f['upper'] - spent:,.0f}) after capex {spent:,.0f}  "
+        d, u_upper, _ = bounds.pattern_rhs(pattern)
+        if lp_f.labels != bounds.labels or not np.allclose(lp_f.d, d) or not np.allclose(lp_f.u_upper, u_upper):
+            raise AssertionError("PatternBounds' rows differ from the fixed LP's")
+        bounds.add(res_f)
+        bounds.tighten(pattern, res_f["upper"] - spent)
+        lp_value, bound = res_f["lower"] - spent, bounds.bound(pattern)
+        log(f"LP {lp_value:,.0f} (bound {bound:,.0f}) after capex {spent:,.0f}  "
             f"[{perf_counter() - start:.1f}s]")
-        entry = dict(pattern=pattern, lp=lp_value, bound=res_f["upper"] - spent, spent=spent,
-                     schedule=None, value=None)
-        if round_schedule is not None:
+        entry = dict(pattern=pattern, lp=lp_value, bound=bound, spent=spent, schedule=None, value=None)
+        if round_schedule is None:
+            incumbent = max(incumbent, lp_value)
+        elif bound > incumbent:
             schedule = round_schedule(lp_f, res_f, upper_fixed)
             entry.update(schedule=schedule, value=schedule.value - spent)
+            incumbent = max(incumbent, entry["value"])
             log(f"schedule {entry['value']:,.0f}")
+        else:
+            log(f"not rounded: no schedule can beat {incumbent:,.0f}")
         tries.append(entry)
         del lp_f, res_f
-    key = (lambda e: e["value"]) if round_schedule is not None else (lambda e: e["lp"])
-    return sorted(tries, key=lambda e: -key(e))
+    key = (lambda e: e["lp"]) if round_schedule is None else (
+        lambda e: -np.inf if e["value"] is None else e["value"])
+    return sorted(tries, key=lambda e: -key(e)), {p: bounds.bound(p) for p in remaining}
 
 
 if __name__ == "__main__":
@@ -1005,7 +1084,8 @@ if __name__ == "__main__":
     parser.add_argument("--schedule", action=argparse.BooleanOptionalAction, default=True,
                         help="round to a block schedule (rounding_network.py)")
     parser.add_argument("--restarts", type=int, default=0, help="randomised TopoSort restarts per variant")
-    parser.add_argument("--max-candidates", type=int, default=12, help="build patterns tried")
+    parser.add_argument("--max-solves", "--max-candidates", dest="max_solves", type=int, default=12,
+                        help="most build patterns solved (the search usually stops sooner)")
     parser.add_argument("--highs", choices=["auto", "always", "never"], default="auto")
     parser.add_argument("--max-flow", choices=["ortools", "pseudoflow"], default="ortools")
     parser.add_argument("--master-buckets", type=float, default=1.0)
@@ -1171,17 +1251,27 @@ if __name__ == "__main__":
             return schedule
 
     if network.investments:
-        tries = best_investments(solve, round_schedule, lp, result, discount,
-                                 max_candidates=args.max_candidates)
+        start = perf_counter()
+        tries, open_bounds = best_investments(solve, round_schedule, lp, result, discount, uses, upper,
+                                              max_solves=args.max_solves)
+        search_time = perf_counter() - start
         relaxed = result["upper"]
-        print("\nbuilds                                      LP value       schedule   vs relaxation bound")
+        print("\nbuilds                                LP value       LP bound       schedule   vs relaxation bound")
         for e in tries:
             v = e["value"] if e["value"] is not None else e["lp"]
-            print(f"{describe_pattern(network, e['pattern']):40s} {e['lp']:14,.0f} "
+            print(f"{describe_pattern(network, e['pattern']):30s} {e['lp']:14,.0f} {e['bound']:14,.0f} "
                   f"{'-' if e['value'] is None else format(e['value'], ',.0f'):>14} "
                   f"{(relaxed - v) / abs(relaxed):12.2%}")
+        for pattern, b in sorted(open_bounds.items(), key=lambda x: -x[1]):
+            print(f"{describe_pattern(network, pattern):30s} {'not solved':>14} {b:14,.0f}")
         best = tries[0]
-        print(f"\nBest: {describe_pattern(network, best['pattern'])}")
+        best_value = best["value"] if best["value"] is not None else best["lp"]
+        ceiling = max([e["bound"] for e in tries] + list(open_bounds.values()))
+        print(f"\nBest: {describe_pattern(network, best['pattern'])}, {best_value:,.0f}: "
+              f"{(ceiling - best_value) / abs(ceiling):.2%} below the best LP bound over all "
+              f"{len(tries) + len(open_bounds)} build patterns ({ceiling:,.0f}; relaxation {relaxed:,.0f})")
+        print(f"Search: {len(tries)} fixed solves, "
+              f"{sum(e['schedule'] is not None for e in tries)} rounded, {search_time:.1f}s")
         if best["schedule"] is not None:
             fixed, upper_fixed, spent = solve.fix(best["pattern"])
             lp_f = build_network_lp(profit, block_arcs, uses, lower, upper_fixed, discount, fixed, base=base)
