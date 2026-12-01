@@ -550,6 +550,171 @@ class PseudoflowMaxClosure:
             self._pool = None
 
 
+_GPU_LIB = None
+
+
+def _find_nvcc():
+    """``$NVCC``, else ``nvcc`` on the PATH, else the one pip's
+    ``nvidia-cuda-nvcc`` package installs (``nvidia/cu*/bin/nvcc``)."""
+    import glob
+    import shutil
+    import sys
+
+    if os.environ.get("NVCC"):
+        return os.environ["NVCC"]
+    if shutil.which("nvcc"):
+        return shutil.which("nvcc")
+    for path in sys.path:
+        found = sorted(glob.glob(os.path.join(path, "nvidia", "cu*", "bin", "nvcc")))
+        if found:
+            return found[-1]
+    raise FileNotFoundError("no nvcc: set NVCC, or pip install nvidia-cuda-nvcc")
+
+
+def _load_closure_gpu():
+    """``closure_gpu.cu`` (next to this file), compiled on first use with
+    nvcc into ``closure_gpu.so`` (CUDA runtime linked statically) and loaded
+    with ctypes. Recompiled whenever the source is newer than the library."""
+    global _GPU_LIB
+    if _GPU_LIB is not None:
+        return _GPU_LIB
+    import ctypes
+    import subprocess
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    source = os.path.join(here, "closure_gpu.cu")
+    library = os.path.join(here, "closure_gpu.so")
+    if not os.path.exists(library) or os.path.getmtime(library) < os.path.getmtime(source):
+        nvcc = _find_nvcc()
+        temporary = f"{library}.{os.getpid()}.tmp"
+        subprocess.run(
+            [nvcc, "-O3", "-shared", "-Xcompiler", "-fPIC", "-cudart", "static",
+             "-arch=native", "-o", temporary, source],
+            check=True,
+        )
+        os.replace(temporary, library)
+    lib = ctypes.CDLL(library)
+    c_void_p, c_int, c_longlong, POINTER = (
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_longlong, ctypes.POINTER,
+    )
+    lib.gpu_create.argtypes = [c_int, c_longlong, POINTER(c_int), POINTER(c_int)]
+    lib.gpu_create.restype = c_void_p
+    lib.gpu_set_params.argtypes = [c_void_p, c_int, c_int]
+    lib.gpu_set_params.restype = None
+    lib.gpu_solve.argtypes = [
+        c_void_p,
+        POINTER(c_longlong),  # source capacities
+        POINTER(c_longlong),  # sink capacities
+        c_int,  # warm start
+        POINTER(ctypes.c_ubyte),  # out: closure indicator
+        POINTER(c_longlong),  # out: 4 statistics
+    ]
+    lib.gpu_solve.restype = c_longlong
+    lib.gpu_free.argtypes = [c_void_p]
+    lib.gpu_free.restype = None
+    lib.gpu_mem_info.argtypes = [POINTER(c_longlong), POINTER(c_longlong)]
+    lib.gpu_mem_info.restype = c_int
+    _GPU_LIB = lib
+    return lib
+
+
+class GPUMaxClosure:
+    """Maximum-weight closure with lock-free parallel push-relabel (Hong) on
+    the GPU, on Picard's network (``closure_gpu.cu``).
+
+    Same interface as ``MaxClosure``. The graph is copied to the GPU once;
+    each call sends the source and sink capacities and gets the closure back.
+    Capacities are scaled to int64 and rounded as in ``ORToolsMaxClosure``,
+    with the same sound bound.
+
+    ``warm_start``: keep the last call's flows on the GPU. The new sink flows
+    are clipped to the new capacities and the source arcs re-saturated; the
+    deficits that leaves are pushed back down the flow paths to the sink
+    (``k_repair``) before push-relabel runs. Warm starts need the same
+    integer scale as the last call, so the scale is kept while
+    ``sum|w| * scale`` stays within [2**57, 2**61] (at most 16x coarser than
+    a fresh one) and reset, with a cold start, otherwise. ``cycles``: push/relabel sweeps per kernel launch;
+    ``relabel_every``: launches between global relabels.
+    """
+
+    def __init__(self, n, arcs, warm_start=True, cycles=64, relabel_every=1):
+        import ctypes
+
+        self.n = n
+        self.warm_start = warm_start
+        self._scale = None
+        self._lib = _load_closure_gpu()
+        arcs = np.asarray(arcs)
+        tails = np.ascontiguousarray(arcs[:, 0], dtype=np.int32)
+        heads = np.ascontiguousarray(arcs[:, 1], dtype=np.int32)
+        int_p = ctypes.POINTER(ctypes.c_int)
+        self._handle = self._lib.gpu_create(
+            n, len(arcs), tails.ctypes.data_as(int_p), heads.ctypes.data_as(int_p)
+        )
+        if not self._handle:
+            raise MemoryError(f"GPU closure: no memory for {n:,} nodes and {len(arcs):,} arcs")
+        self._lib.gpu_set_params(self._handle, cycles, relabel_every)
+        self.stats = {}
+
+    def __call__(self, w):
+        import ctypes
+
+        w = np.asarray(w, dtype=np.float64)
+        total = max(np.abs(w).sum(), 1e-300)
+        warm = self.warm_start and self._scale is not None and 2.0**57 <= total * self._scale <= 2.0**61
+        if not warm:
+            self._scale = 2.0**60 / total  # headroom for the next calls' weights to grow
+        scale = self._scale
+        w_int = np.rint(w * scale).astype(np.int64)
+        pos = np.ascontiguousarray(np.maximum(w_int, 0))
+        neg = np.ascontiguousarray(np.maximum(-w_int, 0))
+        closure = np.zeros(self.n, dtype=np.uint8)
+        stats = np.zeros(4, dtype=np.int64)
+        ll_p = ctypes.POINTER(ctypes.c_longlong)
+        cut = self._lib.gpu_solve(
+            self._handle, pos.ctypes.data_as(ll_p), neg.ctypes.data_as(ll_p), int(warm),
+            closure.ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte)), stats.ctypes.data_as(ll_p),
+        )
+        if cut < 0:
+            raise RuntimeError("GPU closure: CUDA error")
+        names = ("launches", "global_relabels", "bfs_levels", "repair_launches")
+        self.stats = dict(zip(names, stats.tolist()), warm=warm)
+        closure = closure.astype(bool)
+        value = w[closure].sum()
+        bound = (int(pos.sum()) - cut) / scale + np.abs(w - w_int / scale).sum()
+        return closure, value, max(bound, value)
+
+    def batch(self, W):
+        return [self(w)[0] for w in W]
+
+    def close(self):
+        if getattr(self, "_handle", None):
+            self._lib.gpu_free(self._handle)
+        self._handle = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+def gpu_free_memory():
+    """Bytes of free GPU memory (0 if CUDA can't be queried)."""
+    import ctypes
+
+    free, total = ctypes.c_longlong(0), ctypes.c_longlong(0)
+    if not _load_closure_gpu().gpu_mem_info(ctypes.byref(free), ctypes.byref(total)):
+        return 0
+    return free.value
+
+
+def gpu_memory(n, num_arcs):
+    """Device bytes one ``closure_gpu.cu`` solver needs, with some margin:
+    24 per arc (two CSR copies and the flow) and ~50 per node."""
+    return 32e6 + 26.0 * num_arcs + 60.0 * n
+
+
 def pseudoflow_memory(n, num_arcs):
     """Bytes one ``closure_pf.c`` solver needs, with some margin: 48 per arc
     and ~130 per node, plus the arc list passed in."""
@@ -564,6 +729,8 @@ def max_flow_closure(name, n, arcs, race=False):
         return ORToolsMaxClosure(n, arcs)
     if name == "pseudoflow":
         return PseudoflowMaxClosure(n, arcs, race=race)
+    if name == "gpu":
+        return GPUMaxClosure(n, arcs)
     raise ValueError(f"unknown max-flow solver {name!r}")
 
 
@@ -637,11 +804,16 @@ class PeriodPricing:
     ):
         """``exact=False`` skips building the exact solver (the large graph);
         ``exact`` can't be called then. ``workers`` only applies to
-        ``solver="ortools"`` and ``solver="pseudoflow"``. ``memory_fraction``:
+        ``solver="ortools"`` and ``solver="pseudoflow"``. ``solver="gpu"``
+        puts copies of the block graph, one per period (as many as fit in
+        ``memory_fraction`` of the free GPU memory), on the GPU as one
+        disjoint graph and solves all their closures in one warm-started
+        ``GPUMaxClosure`` call; the exact solver is a ``GPUMaxClosure`` too.
+        ``memory_fraction``:
         the share of free memory the per-period solvers (as many as fit, up
         to one per period) and pseudoflow's race may take; lower it to trade
         pricing speed for memory."""
-        if solver not in ("ortools", "pseudoflow", "jaddle"):
+        if solver not in ("ortools", "pseudoflow", "gpu", "jaddle"):
             raise ValueError(f"unknown pricing solver {solver!r}")
         self.solver = solver
 
@@ -712,14 +884,29 @@ class PeriodPricing:
                 num_exact_nodes, len(exact_arcs)
             ) < memory_fraction * _available_memory()
             self._exact = max_flow_closure(
-                "pseudoflow" if solver == "pseudoflow" else "ortools",
+                solver if solver in ("pseudoflow", "gpu") else "ortools",
                 num_exact_nodes,
                 exact_arcs,
                 race=race,
             )
             del exact_arcs
 
-        if solver == "jaddle":
+        self._gpu = None
+        if solver == "gpu":
+            # As many period copies as fit, solved together as one graph.
+            fit = int(memory_fraction * gpu_free_memory() // gpu_memory(m, len(arcs)))
+            if fit < 1:
+                raise MemoryError("GPU pricing: not enough GPU memory for one block graph")
+            copies = min(T, fit)
+            offsets = (np.arange(copies, dtype=np.int64) * m)[:, None, None]
+            union = (arcs[None].astype(np.int64) + offsets).reshape(-1, 2)
+            self._gpu = GPUMaxClosure(copies * m, union)
+            del union
+            self._copies = copies
+            self._solvers, self._jaddle = [], None
+            rounds = -(-T // copies)
+            solver_note = f"{copies} period copies on the GPU ({rounds} launch{'es' if rounds > 1 else ''} per pricing)"
+        elif solver == "jaddle":
             self._solvers, self._jaddle = [], MaxClosure(m, arcs, **(jaddle_options or {}))
             options = jaddle_options or {}
             solver_note = (
@@ -803,6 +990,25 @@ class PeriodPricing:
             C, _, bounds = self._jaddle.solve_batch(np.where(self._kept, Wc, 0.0))
             C &= self._kept
             bound = bounds.sum()
+        elif self._gpu is not None:
+            # The same weights as the CPU branch below, all periods at once.
+            # A round's bound is the sum of its copies' bounds.
+            Wk = Wc.copy()
+            for t in range(T):
+                kept = self._kept[t]
+                if not kept.all():
+                    Wk[t, ~kept] = -(np.maximum(Wk[t, kept], 0.0).sum() + 1.0)
+            C = np.zeros((T, self.m), dtype=bool)
+            bound = 0.0
+            c = self._copies
+            for t0 in range(0, T, c):
+                rows = Wk[t0 : t0 + c]
+                if len(rows) < c:  # pad the last round with all-negative copies
+                    rows = np.vstack([rows, np.full((c - len(rows), self.m), -1.0)])
+                closure, _, b = self._gpu(rows.ravel())
+                part = closure.reshape(c, self.m)[: min(c, T - t0)]
+                C[t0 : t0 + len(part)] = part & self._kept[t0 : t0 + len(part)]
+                bound += b
         else:
 
             def run(i):
@@ -845,7 +1051,7 @@ class PeriodPricing:
         return y, w[y].sum(), bound
 
     def close(self):
-        for solver in [self._exact, *self._solvers]:
+        for solver in [self._exact, self._gpu, *self._solvers]:
             if solver is not None:
                 solver.close()
 

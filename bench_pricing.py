@@ -26,16 +26,18 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-SOLVERS = ("ortools", "pseudoflow", "pseudoflow-cold", "maxflow", "jaddle")
+SOLVERS = ("ortools", "pseudoflow", "pseudoflow-cold", "maxflow", "gpu", "gpu-cold", "jaddle")
 
 
 def make_solver(name, n, arcs):
     import bz
 
-    if name in ("ortools", "pseudoflow"):
+    if name in ("ortools", "pseudoflow", "gpu"):
         return bz.max_flow_closure(name, n, arcs)  # pseudoflow: warm started
     if name == "pseudoflow-cold":
         return bz.PseudoflowMaxClosure(n, arcs, warm_start=False)
+    if name == "gpu-cold":
+        return bz.GPUMaxClosure(n, arcs, warm_start=False)
     if name == "maxflow":
         return bz.BKMaxClosure(n, arcs)
     tolerance = dict(
