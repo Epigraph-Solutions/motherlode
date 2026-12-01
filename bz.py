@@ -607,7 +607,7 @@ def _load_closure_gpu():
         POINTER(c_longlong),  # sink capacities
         c_int,  # warm start
         POINTER(ctypes.c_ubyte),  # out: closure indicator
-        POINTER(c_longlong),  # out: 4 statistics
+        POINTER(c_longlong),  # out: 7 statistics
     ]
     lib.gpu_solve.restype = c_longlong
     lib.gpu_free.argtypes = [c_void_p]
@@ -633,11 +633,13 @@ class GPUMaxClosure:
     (``k_repair``) before push-relabel runs. Warm starts need the same
     integer scale as the last call, so the scale is kept while
     ``sum|w| * scale`` stays within [2**57, 2**61] (at most 16x coarser than
-    a fresh one) and reset, with a cold start, otherwise. ``cycles``: push/relabel sweeps per kernel launch;
-    ``relabel_every``: launches between global relabels.
+    a fresh one) and reset, with a cold start, otherwise. ``cycles``:
+    push/relabel sweeps per kernel launch; ``relabel_every``: launches
+    between global relabels. Global relabels took ~83% of the time at one
+    per 64 sweeps; one per 512 (the defaults) halved zuck_large's pricing.
     """
 
-    def __init__(self, n, arcs, warm_start=True, cycles=64, relabel_every=1):
+    def __init__(self, n, arcs, warm_start=True, cycles=16, relabel_every=32):
         import ctypes
 
         self.n = n
@@ -669,7 +671,7 @@ class GPUMaxClosure:
         pos = np.ascontiguousarray(np.maximum(w_int, 0))
         neg = np.ascontiguousarray(np.maximum(-w_int, 0))
         closure = np.zeros(self.n, dtype=np.uint8)
-        stats = np.zeros(4, dtype=np.int64)
+        stats = np.zeros(7, dtype=np.int64)
         ll_p = ctypes.POINTER(ctypes.c_longlong)
         cut = self._lib.gpu_solve(
             self._handle, pos.ctypes.data_as(ll_p), neg.ctypes.data_as(ll_p), int(warm),
@@ -677,7 +679,10 @@ class GPUMaxClosure:
         )
         if cut < 0:
             raise RuntimeError("GPU closure: CUDA error")
-        names = ("launches", "global_relabels", "bfs_levels", "repair_launches")
+        names = (
+            "launches", "global_relabels", "bfs_levels", "repair_launches",
+            "push_us", "relabel_us", "repair_us",
+        )
         self.stats = dict(zip(names, stats.tolist()), warm=warm)
         closure = closure.astype(bool)
         value = w[closure].sum()

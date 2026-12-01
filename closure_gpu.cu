@@ -36,7 +36,9 @@ struct Graph {
     i64 *h_buf;
     int cycles;  // push/relabel sweeps per kernel launch
     int relabel_every;
-    long long stats[4];  // launches, global relabels, BFS levels, repair launches
+    long long stats[7];  // launches, global relabels, BFS levels, repair launches,
+                         // then microseconds in push/relabel, global relabel, repair
+    cudaEvent_t ev0, ev1;
 };
 
 #define CK(x) do { if ((x) != cudaSuccess) return 0; } while (0)
@@ -100,7 +102,9 @@ __global__ void k_bfs_init(int n, const i64 *rt, int *d) {
 }
 
 // Level `level`: every node x at it labels its residual predecessors u
-// (u -> x residual: arc u->x, or arc x->u with flow) as level + 1.
+// (u -> x residual: arc u->x, or arc x->u with flow) as level + 1. Scans
+// every node each level: a frontier queue was tried and was slower (the
+// levels are bound by their arc reads, and the queue adds atomics).
 __global__ void k_bfs_step(int n, int level, const int *out_ptr, const int *out_adj,
                            const int *out_arc, const int *in_ptr, const int *in_adj,
                            const i64 *f, int *d, int *changed) {
@@ -174,8 +178,17 @@ static int grid_for(int n) {
     return g < 4096 ? (g > 0 ? g : 1) : 4096;
 }
 
+static float elapsed_ms(Graph *g) {
+    float ms = 0;
+    cudaEventRecord(g->ev1);
+    cudaEventSynchronize(g->ev1);
+    cudaEventElapsedTime(&ms, g->ev0, g->ev1);
+    return ms;
+}
+
 static int global_relabel(Graph *g) {
     int n = g->n, G = grid_for(n);
+    cudaEventRecord(g->ev0);
     k_bfs_init<<<G, 256>>>(n, g->rt, g->d);
     for (int level = 1;; level++) {
         CK(cudaMemsetAsync(g->flag + 1, 0, sizeof(int)));
@@ -190,6 +203,7 @@ static int global_relabel(Graph *g) {
         if (level > n + 2) break;
     }
     g->stats[1]++;
+    g->stats[5] += (long long)(1000 * elapsed_ms(g));
     return 1;
 }
 
@@ -199,7 +213,7 @@ extern "C" {
 void *gpu_create(int n, long long m, const int *tails, const int *heads) {
     Graph *g = (Graph *)calloc(1, sizeof(Graph));
     g->n = n; g->m = (int)m;
-    g->cycles = 64; g->relabel_every = 1;
+    g->cycles = 16; g->relabel_every = 32;
     int *cnt = (int *)calloc(n + 1, sizeof(int));
     int *out_ptr = (int *)malloc((n + 1) * sizeof(int)), *in_ptr = (int *)malloc((n + 1) * sizeof(int));
     int *out_adj = (int *)malloc(m * sizeof(int)), *out_arc = (int *)malloc(m * sizeof(int));
@@ -231,6 +245,7 @@ void *gpu_create(int n, long long m, const int *tails, const int *heads) {
         cudaMemcpy(g->in_adj, in_adj, m * sizeof(int), cudaMemcpyHostToDevice);
         cudaMemcpy(g->in_arc, in_arc, m * sizeof(int), cudaMemcpyHostToDevice);
         ok = cudaDeviceSynchronize() == cudaSuccess;
+        ok = ok && cudaEventCreate(&g->ev0) == cudaSuccess && cudaEventCreate(&g->ev1) == cudaSuccess;
     }
     free(out_ptr); free(in_ptr); free(out_adj); free(out_arc); free(in_adj); free(in_arc);
     if (!ok) return NULL;  // leaks device memory on failure; the process is expected to give up
@@ -250,13 +265,14 @@ long long gpu_solve(void *h, const long long *w_pos, const long long *w_neg, int
                     char *closure, long long *stats) {
     Graph *g = (Graph *)h;
     int n = g->n, G = grid_for(n), N = n + 2;
-    g->stats[0] = g->stats[1] = g->stats[2] = g->stats[3] = 0;
+    for (int i = 0; i < 7; i++) g->stats[i] = 0;
     if (warm && g->have_state) {
         CK(cudaMemcpy(g->tmp, w_pos, n * sizeof(i64), cudaMemcpyHostToDevice));
         CK(cudaMemcpy(g->e, w_neg, n * sizeof(i64), cudaMemcpyHostToDevice));  // e as scratch
         k_warm_init<<<G, 256>>>(n, g->out_ptr, g->out_arc, g->in_ptr, g->in_arc, g->f, g->tmp,
                                 g->e, g->cap_neg, g->rt, g->e);
         // k_warm_init reads neg[u] (= e[u]) before writing e[u]: same thread, fine.
+        cudaEventRecord(g->ev0);
         for (;;) {
             CK(cudaMemsetAsync(g->flag, 0, sizeof(int)));
             k_repair<<<G, 256>>>(n, g->out_ptr, g->out_arc, g->out_adj, g->f, g->cap_neg, g->rt,
@@ -265,6 +281,7 @@ long long gpu_solve(void *h, const long long *w_pos, const long long *w_neg, int
             CK(cudaMemcpy(g->h_flag, g->flag, sizeof(int), cudaMemcpyDeviceToHost));
             if (*g->h_flag == 0) break;
         }
+        g->stats[6] += (long long)(1000 * elapsed_ms(g));
     } else {
         CK(cudaMemcpy(g->e, w_pos, n * sizeof(i64), cudaMemcpyHostToDevice));
         CK(cudaMemcpy(g->rt, w_neg, n * sizeof(i64), cudaMemcpyHostToDevice));
@@ -274,6 +291,7 @@ long long gpu_solve(void *h, const long long *w_pos, const long long *w_neg, int
     g->have_state = 1;
     if (!global_relabel(g)) return -1;
     for (int round = 0;; round++) {
+        cudaEventRecord(g->ev0);
         for (int r = 0; r < g->relabel_every; r++) {
             CK(cudaMemsetAsync(g->flag, 0, sizeof(int)));
             k_push_relabel<<<G, 256>>>(n, g->cycles, g->out_ptr, g->out_adj, g->out_arc,
@@ -281,6 +299,7 @@ long long gpu_solve(void *h, const long long *w_pos, const long long *w_neg, int
                                        g->flag);
             g->stats[0]++;
         }
+        g->stats[4] += (long long)(1000 * elapsed_ms(g));
         if (!global_relabel(g)) return -1;
         CK(cudaMemsetAsync(g->flag, 0, sizeof(int)));
         k_count_active<<<G, 256>>>(n, g->e, g->d, g->flag);
@@ -294,7 +313,7 @@ long long gpu_solve(void *h, const long long *w_pos, const long long *w_neg, int
     CK(cudaMemcpy(g->h_buf, g->rt, n * sizeof(i64), cudaMemcpyDeviceToHost));
     long long cut = 0;
     for (int u = 0; u < n; u++) cut += w_neg[u] - g->h_buf[u];
-    for (int i = 0; i < 4; i++) stats[i] = g->stats[i];
+    for (int i = 0; i < 7; i++) stats[i] = g->stats[i];
     return cut;
 }
 
@@ -311,7 +330,8 @@ void gpu_free(void *h) {
     if (!g) return;
     cudaFree(g->out_ptr); cudaFree(g->in_ptr); cudaFree(g->out_adj); cudaFree(g->out_arc);
     cudaFree(g->in_adj); cudaFree(g->in_arc); cudaFree(g->f); cudaFree(g->e); cudaFree(g->rt);
-    cudaFree(g->d); cudaFree(g->cap_neg); cudaFree(g->tmp); cudaFree(g->flag); cudaFreeHost(g->h_flag); cudaFreeHost(g->h_buf);
+    cudaFree(g->d); cudaFree(g->cap_neg); cudaFree(g->tmp);
+    cudaEventDestroy(g->ev0); cudaEventDestroy(g->ev1); cudaFree(g->flag); cudaFreeHost(g->h_flag); cudaFreeHost(g->h_buf);
     free(g);
 }
 
