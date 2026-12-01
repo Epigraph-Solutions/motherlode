@@ -43,6 +43,11 @@ struct Graph {
 
 #define CK(x) do { if ((x) != cudaSuccess) return 0; } while (0)
 
+// Sweeps every node, active or not. Sweeping only a list of the active nodes,
+// collected before each launch, was tried: each launch got ~3x cheaper, but
+// nodes activated during a launch then wait for the next, so it took about
+// twice the launches and relabels and was no faster on zuck_large at any
+// setting tried (2-16 sweeps per launch, a relabel every 32-256 launches).
 __global__ void k_push_relabel(int n, int cycles, const int *out_ptr, const int *out_adj,
                                const int *out_arc, const int *in_ptr, const int *in_adj,
                                const int *in_arc, i64 *f, i64 *e, i64 *rt, int *d, int *active) {
