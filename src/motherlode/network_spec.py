@@ -63,12 +63,12 @@ ore)``. ``FUNCTIONS`` lists what formulas can call.
 
 import ast
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
-from motherlode import minelib, paths
+from motherlode import minelib, paths, pit_limit
 from motherlode import network_contents as nc
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -458,6 +458,27 @@ class Problem:
     outputs: list = field(default_factory=list)  # the problem's own
     path_profit: np.ndarray = None  # (blocks, the problem's paths)
     routes: object = None
+
+    def only(self, keep):
+        """The same problem with just the blocks in the mask ``keep``."""
+        n = len(keep)
+
+        def outputs(items):
+            return [replace(o, tonnes=o.tonnes[keep]) for o in items]
+
+        def sources(items):  # only what comes straight from blocks is per block
+            return {key: [(e, p, a if e is None else a[keep]) for e, p, a in parts] for key, parts in items.items()}
+
+        network = replace(self.network, outputs=outputs(self.network.outputs), blends=[
+            replace(b, blocks=[(e, np.broadcast_to(grade, n)[keep], np.broadcast_to(tonnes, n)[keep])
+                               for e, grade, tonnes in b.blocks]) for b in self.network.blends])
+        profit, uses = self.profit[keep], [u[:, keep] for u in self.uses]
+        routes = None if self.routes is None else replace(
+            self.routes, profit=profit, uses=uses, network=network, made=sources(self.routes.made), sinks=sources(self.routes.sinks))
+        return replace(
+            self, profit=profit, uses=uses, network=network, routes=routes, tonnes=self.tonnes[keep],
+            grade=None if self.grade is None else self.grade[keep], guess=self.guess[keep], outputs=outputs(self.outputs),
+            path_profit=self.path_profit[keep])
 
 
 class Issues(list):
@@ -1164,19 +1185,7 @@ class _Compiler:
         """Destination profits with outputs at guessed prices, to seed the
         solver: a material is worth what its best process earns on it
         (capacities ignored), followed downstream."""
-        M = len(network.materials)
-        price = np.zeros(M)
-        for _ in range(min(M + 1, 50)):
-            new = np.full(M, -np.inf)
-            for q in network.processes:
-                new[q.input] = max(new[q.input], q.value + sum(r * price[o] for o, r in q.outputs.items()))
-            for m, mat in enumerate(network.materials):
-                if mat.capacity > 0 or not np.isfinite(new[m]):
-                    new[m] = max(new[m], 0.0)
-            new = np.clip(new, -1e12, 1e12)
-            if np.allclose(new, price):
-                break
-            price = new
+        price, _ = pit_limit.best_prices(network, rounds=min(len(network.materials) + 1, 50))
         guess = np.array(profit)
         for o in network.outputs:
             guess[:, o.destination] += price[o.material] * o.tonnes
@@ -1219,7 +1228,7 @@ def problem_size(problem):
 # --------------------------------------------------------------------------
 # Starting points.
 
-SOLVE = dict(precision="accurate", max_flow="auto", schedule=True, restarts=0, max_solves=12, highs="auto")
+SOLVE = dict(precision="accurate", max_flow="auto", schedule=True, restarts=0, max_solves=12, highs="auto", pit_limit=True)
 
 
 def _constant(row):

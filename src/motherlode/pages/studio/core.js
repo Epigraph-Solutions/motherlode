@@ -143,7 +143,7 @@ function newName(kind, base) {
 function normalise(p) {  // fill in what a file may leave out
   for (const k of LISTS) p[k] = p[k] || [];
   p.pit.fields = p.pit.fields || [];
-  p.solve = { precision: "accurate", max_flow: "auto", schedule: true, restarts: 0, max_solves: 12, highs: "auto", ...(p.solve || {}) };
+  p.solve = { precision: "accurate", max_flow: "auto", schedule: true, restarts: 0, max_solves: 12, highs: "auto", pit_limit: true, ...(p.solve || {}) };
   if (!["auto", "ortools", "gpu"].includes(p.solve.max_flow)) p.solve.max_flow = "auto";  // a solver since removed
   for (const d of p.destinations) d.use = d.use || {};
   for (const x of p.processes) for (const k of ["use", "outputs", "sinks", "rates", "value_per", "use_per"]) x[k] = x[k] || {};

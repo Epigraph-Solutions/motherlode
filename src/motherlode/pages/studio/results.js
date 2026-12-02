@@ -339,13 +339,14 @@ function summaryTab() {
   const gapTile = gap == null ? null : gap < -1e-5
     ? tile("Above the bound by", percent(-gap), `No plan can really beat ${short(r.bound)}. This run was rough and broke some limits a little${r.violation ? ` (by up to ${short(r.violation)})` : ""}. Use Accurate for exact numbers.`)
     : tile("Below the bound by", percent(Math.max(0, gap)), `No plan can beat ${short(r.bound)}`);
+  const blocksTile = (p) => tile("Blocks planned with", `${short(p.kept)} of ${short(p.blocks)}`, p.why ? `None left out: ${p.why}` : p.needed ? `The rest can never pay. ${short(p.needed)} stay because they, or blocks below them, could help meet a minimum, a grade target or a ratio` : "The rest can never pay");
   const agrees = r.highs != null && Math.abs(r.highs - r.value) / Math.abs(r.highs || 1) < 1e-3;
   const limited = Object.entries(r.resources).filter(([id]) => find("resources", id) && r.limits[id].some((v) => v)).slice(0, 4);
   const plans = d.tries?.length > 0 && h("div", { style: "margin-top:14px" }, h("h3", {}, "Build plans"), h("table", { class: "data" },
     h("tr", {}, ["Plan", "Schedule", "LP", "Bound"].map((t) => h("th", {}, t))),
     d.tries.map((t) => h("tr", {}, h("td", {}, t.pattern), h("td", {}, t.value == null ? "–" : short(t.value)), h("td", {}, t.lp == null ? "not solved" : short(t.lp)), h("td", {}, short(t.bound))))));
   return h("div", { class: "sumgrid" },
-    h("div", {}, tile("Discounted value", short(r.value), fractions ? "Plants can be part built here" : r.builds_text), gapTile, tile("Solve time", `${d.seconds} s`), r.highs != null && tile("HiGHS agrees", agrees ? "Yes" : "No", `It found ${short(r.highs)}`)),
+    h("div", {}, tile("Discounted value", short(r.value), fractions ? "Plants can be part built here" : r.builds_text), gapTile, tile("Solve time", `${d.seconds} s`), d.pit && blocksTile(d.pit), r.highs != null && tile("HiGHS agrees", agrees ? "Yes" : "No", `It found ${short(r.highs)}`)),
     h("div", {}, barChart("Discounted value by period", r.discounted_value, { width: 420, height: 150 }), plans),
     h("div", {}, limited.length ? limited.map(([id, v]) => barChart(`${find("resources", id).name} used, with its limit`, v, { unit: find("resources", id).unit, limits: { limit: r.limits[id] }, height: 92, name: "used" })) : barChart("Tonnes dug", r.mined, { unit: "t" })));
 }

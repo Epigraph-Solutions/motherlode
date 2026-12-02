@@ -174,7 +174,7 @@ def solve(path, out=None):
     from motherlode import bz
     from motherlode import bz_network as bzn
     from motherlode import bz_stockpiles as bzs
-    from motherlode import minelib
+    from motherlode import minelib, pit_limit
     from motherlode import rounding_network
 
     jo.configure_jax("float32" if crude else "float64")
@@ -193,6 +193,24 @@ def solve(path, out=None):
 
     folder = paths.minelib_data() / pit.name
     arcs = minelib.read_precedence(folder / f"{pit.name}.prec", pit.num_blocks)
+    blocks, pit_report = pit.blocks, None
+    if settings["pit_limit"]:
+        event("stage", name="Finding the blocks worth digging")
+        begin = perf_counter()
+        limit = pit_limit.find(problem.profit, problem.uses, problem.lower, problem.upper, problem.discount,
+                               problem.network, arcs, max_flow)
+        kept = int(limit.keep.sum())
+        pit_report = dict(blocks=pit.num_blocks, kept=kept, needed=limit.needed, why=limit.why)
+        if limit.why:
+            print(f"Ultimate pit: no blocks left out, because {limit.why}", end="")
+        else:
+            print(f"Ultimate pit: planning with {kept:,} of {pit.num_blocks:,} blocks; the rest can never pay", end="")
+            if limit.needed:
+                print(f" ({limit.needed:,} stay because they, or blocks below them, could help meet a minimum, a grade "
+                      "target or a ratio)", end="")
+            if kept < pit.num_blocks:
+                problem, blocks, arcs = problem.only(limit.keep), pit.blocks.only(limit.keep), pit_limit.renumber(arcs, limit.keep)
+        print(f"  [{perf_counter() - begin:.1f}s]")
     profit, uses, lower, upper, discount, network = (
         problem.profit, problem.uses, problem.lower, problem.upper, problem.discount, problem.network)
     nB, E = profit.shape
@@ -214,7 +232,7 @@ def solve(path, out=None):
     start_part = bz.initial_partition(base, shell * E + problem.guess.argmax(axis=1))
     pricing = bz.PeriodPricing(base, exact=not crude, solver=max_flow, memory_fraction=0.5)
 
-    result = dict(problem=spec, stages={}, periods=T, tries=[], issues=list(issues), numbers=numbers)
+    result = dict(problem=spec, stages={}, periods=T, tries=[], issues=list(issues), numbers=numbers, pit=pit_report)
     started = perf_counter()
 
     def save():
@@ -262,15 +280,15 @@ def solve(path, out=None):
     if problem.grade is not None:
         grade_label, grade = problem.grade_label, problem.grade
     else:
-        grade_label, grade = minelib.colour_values(pit.name, pit.blocks, block_value)
+        grade_label, grade = minelib.colour_values(pit.name, blocks, block_value)
 
     def report(key, lp_w, z_w, u_w, mu_w, upper_w, title, builds, spent, bound, investments=None, schedule=None, **more):
         prices = prices_of(lp_w, z_w, u_w, mu_w)
         stage_data = schematic_data(problem, lp_w, z_w, u_w, upper_w, spent, builds, prices)
         stage_data.update(bound=float(bound), **more)
-        page = bzn.viewer_data(lp_w, z_w, u_w, pit.blocks, profit, uses, upper_w, discount, grade, grade_label,
+        page = bzn.viewer_data(lp_w, z_w, u_w, blocks, profit, uses, upper_w, discount, grade, grade_label,
                                title=title, names=names, feed_resources=problem.feed_resources, prices=prices,
-                               investments=investments)
+                               investments=investments, grid=pit.blocks)
         if problem.routes is not None:  # a tonne's price leaves out what its contents are worth
             for m, shown in zip(problem.material_of, page["network"]["materials"]):
                 if problem.routes.followed[m]:
@@ -303,7 +321,7 @@ def solve(path, out=None):
             event("stage", name="Rounding to a block schedule")
             begin = perf_counter()
             schedule = rounding_network.best_schedule(
-                lp_r, res_r["z"], res_r["u"], res_r["mu"], profit, uses, lower, upper_r, discount, arcs, pit.blocks.z,
+                lp_r, res_r["z"], res_r["u"], res_r["mu"], profit, uses, lower, upper_r, discount, arcs, blocks.z,
                 restarts=int(settings["restarts"]))
             print(f"Best schedule ({schedule.name}): {schedule.value:,.0f}, "
                   f"{(res_r['upper'] - schedule.value) / abs(res_r['upper']):.2%} below the LP bound  "

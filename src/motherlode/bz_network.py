@@ -736,7 +736,7 @@ def print_network(lp, z, u, out=print):
 
 
 def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_label="Grade",
-                title=None, names=None, feed_resources=(1,), prices=None, investments=None):
+                title=None, names=None, feed_resources=(1,), prices=None, investments=None, grid=None):
     """The data for ``mine_viewer_stockpile_template.html`` from a
     ``NetworkLP`` solution: the pit's fields, the plant feed (blocks' use of
     ``feed_resources``) against its limit, storable materials as stockpiles
@@ -744,7 +744,8 @@ def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_la
     material's made, used and held tonnes (with its LP ``prices`` per tonne,
     if given), every process's flow, and the investments. ``investments``
     overrides the LP's (none once builds are fixed): a list of ``(Investment,
-    build period or None)``."""
+    build period or None)``. ``grid``: the whole block model, if ``blocks``
+    are only some of it (so gaps between them stay gaps)."""
     nB, T, E = lp.num_blocks, lp.num_periods, lp.num_destinations
     net, P = lp.network, lp.num_processes
     profit = np.asarray(profit, dtype=np.float64).reshape(nB, E)
@@ -770,9 +771,10 @@ def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_la
     feeding = [e for e in range(E) if uses[e][feed_resources].any()]
     dug_ever = X[-1] > 1e-3
     is_ore = sum((sent[:, e, :].sum(axis=0) for e in producing), np.zeros(nB)) > 1e-6
-    gi = np.unique(blocks.x, return_inverse=True)[1]
-    gj = np.unique(blocks.y, return_inverse=True)[1]
-    gk = np.unique(-blocks.z, return_inverse=True)[1]
+    grid = blocks if grid is None else grid
+    gi, gj, gk = (np.searchsorted(np.unique(whole), some) for whole, some in (
+        (grid.x, blocks.x), (grid.y, blocks.y), (-grid.z, -blocks.z)))
+    gi, gj, gk = gi - gi.min(), gj - gj.min(), gk - gk.min()
     block_tonnes = uses[0][0]
     storable = [m for m, mat in enumerate(net.materials) if mat.capacity > 0]
 

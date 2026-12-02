@@ -414,6 +414,115 @@ def test_contents_errors(home):
         network_spec.check_shape({**fe_problem(), "processes": [dict(id="p", rates={"B": 3})]})
 
 
+def random_problem(seed, *extras):
+    """A random mine of 5 x 5 x 4 blocks, mostly waste: a plant making
+    concentrate to sell or stockpile, and tailings to dump. ``extras`` adds
+    limits that digging more can help with."""
+    from motherlode import bz_network as bzn
+
+    rng, T, n = np.random.default_rng(seed), 3, 100
+    at = np.array([(z, y, x) for z in range(4) for y in range(5) for x in range(5)])
+    arcs = np.array([(b, a) for b in range(n) for a in range(n)
+                     if at[b, 0] - at[a, 0] == 1 and abs(at[b, 1:] - at[a, 1:]).max() <= 1])
+    metal = np.where(rng.random(n) < 0.15, rng.uniform(0, 14, n), rng.uniform(0, 0.8, n))
+    ratio = rng.uniform(0, 1, n)
+    tonnes = np.ones(n)
+    profit = np.column_stack([-tonnes, -2 * tonnes])  # waste, plant
+    uses = [np.vstack([tonnes, 0 * tonnes, 0 * tonnes]), np.vstack([tonnes, tonnes, 0 * tonnes])]
+    upper = np.array([[15.0] * T, [6.0] * T, [0.0] * T])
+    lower = np.full_like(upper, -np.inf)
+    net = bzn.Network(
+        [bzn.Material("concentrate"), bzn.Material("tailings"), bzn.Material("pile", capacity=20.0 if seed % 2 else np.inf)],
+        [bzn.Output(1, 0, metal), bzn.Output(1, 1, 0.5 * tonnes)],
+        [bzn.Process("sell", 0, value=1.5, limit=10.0), bzn.Process("store", 0, {2: 0.9}, value=-0.1),
+         bzn.Process("sell later", 2, value=1.6, use=np.array([0.0, 0.1, 0.0])), bzn.Process("dump", 1, value=-0.2)])
+    if "target" in extras:
+        net.blends.append(bzn.NetworkBlend("plant feed", [(1, ratio, tonnes)], [], 0.65, np.inf))
+    if "minimum" in extras:
+        lower[1] = [2.0, 0.0, 1.0]
+    if "ratio" in extras:
+        uses[1][2] = rng.uniform(-0.4, 0.6, n)
+    if "step" in extras:  # a step that makes room in the plant
+        net.processes[3].use = np.array([0.0, -0.5, 0.0])
+    return profit, uses, lower, upper, 1.1 ** -np.arange(T), net, arcs
+
+
+def lp_value(profit, uses, lower, upper, discount, net, arcs):
+    from scipy.optimize import linprog
+
+    from motherlode import bz_network
+
+    full = bz_network.build_network_lp(profit, arcs, uses, lower, upper, discount, net).full_lp()
+    found = linprog(full.c, A_ub=full.A_ineq, b_ub=full.b_ineq, bounds=np.c_[full.lower_bounds, full.upper_bounds], method="highs")
+    assert found.status in (0, 2), found.message
+    return -found.fun if found.status == 0 else None
+
+
+@pytest.mark.parametrize("extras", [(), ("target",), ("minimum",), ("ratio",), ("step",), ("target", "ratio", "step")])
+def test_pit_limit(extras):
+    """Leaving out the blocks that can never pay doesn't change the best
+    value, whatever kind of limits there are."""
+    from motherlode import pit_limit
+
+    left_out, solved = 0, 0
+    for seed in range(8):
+        problem = random_problem(seed, *extras)
+        profit, uses, lower, upper, discount, net, arcs = problem
+        limit = pit_limit.find(*problem, "ortools")
+        keep = limit.keep
+        assert keep[arcs[keep[arcs[:, 0]], 1]].all()  # nothing kept needs a block that isn't
+        cut = network_spec.Problem(profit, uses, lower, upper, discount, net, [], profit[:, 0], None, "", profit,
+                                   path_profit=profit).only(keep)
+        whole = lp_value(*problem)
+        some = lp_value(cut.profit, cut.uses, lower, upper, discount, cut.network, pit_limit.renumber(arcs, keep))
+        assert (whole is None) == (some is None)
+        if whole is not None:
+            assert np.isclose(whole, some, rtol=1e-7, atol=1e-7)
+            solved += whole > 1
+        left_out += np.count_nonzero(~keep)
+    assert solved >= 3
+    if "minimum" not in extras and "step" not in extras:  # those can need every block
+        assert left_out > 100
+
+
+def test_pit_limit_refused():
+    """Where a block's most isn't known, or waiting pays, all blocks stay."""
+    from motherlode import bz_network as bzn
+    from motherlode import pit_limit
+
+    *rest, discount, net, arcs = random_problem(0)
+    assert "negative" in pit_limit.find(*rest, 1 / discount, net, arcs, "ortools").why
+    net.processes.append(bzn.Process("loop", 2, {0: 1.2}, limit=5.0))
+    limit = pit_limit.find(*rest, discount, net, arcs, "ortools")
+    assert "loop" in limit.why and limit.keep.all()
+
+
+def test_pit_limit_solve(home):
+    """A whole solve with the blocks left out and without, the first with
+    contents followed and a target on them."""
+    poor = fe_problem()
+    poor["pit"]["fields"][0]["formula"] = "(c1 > 0) * (x < 2)"
+    poor["blends"] = [dict(id="g", name="Fe", lower=0.2, upper=None, content="fe", destinations=[], processes={}, sinks=["port"])]
+    poor["sinks"][0]["pays"]["fe"] = 1000  # so that digging pays
+    sink, pile = sink_problem(lower=1.5), sink_problem(lower=1.2, stored=True)
+    pile["blends"][0]["counts"] = {"p1": "average"}
+    for spec in (sink, pile):  # ore on one side only
+        spec["outputs"][0]["yield"] = "where((c1 > 0) * (x < 2), 1000, 0)"
+    for name, spec in (("contents", poor), ("sink", sink), ("pile", pile)):
+        values = {}
+        for on in (True, False):
+            spec["solve"].update(pit_limit=on, schedule=True)
+            stages = solved(home, spec, f"{name}{on}")
+            pit = json.loads((home / "runs" / f"{name}{on}" / "result.json").read_text())["pit"]
+            values[on] = stages["lp"]["value"]
+            assert 0 < stages["schedule"]["value"] <= stages["schedule"]["bound"] * (1 + 1e-6)
+            if on:
+                assert pit["why"] is None and pit["kept"] < pit["blocks"] == 75
+            else:
+                assert pit is None
+        assert np.isclose(values[True], values[False], rtol=1e-4)
+
+
 def test_pit_solver(home, monkeypatch):
     """Automatic uses the graphics card if it works, and otherwise OR-Tools."""
     spec = network_spec.TEMPLATES["plain"](network_spec.load_pit("tiny"))

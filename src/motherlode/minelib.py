@@ -46,6 +46,11 @@ class Blocks:
         """Attribute column ``k`` (0 = the first column after ``z``)."""
         return np.array([row[k] for row in self.attributes], dtype=dtype)
 
+    def only(self, keep):
+        """Just the blocks in the mask ``keep``."""
+        return Blocks(self.id[keep], self.x[keep], self.y[keep], self.z[keep],
+                      [self.attributes[b] for b in np.flatnonzero(keep)])
+
 
 @dataclass
 class ResourceLimit:

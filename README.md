@@ -61,6 +61,18 @@ You can also put the unzipped files in that folder yourself and reload the page.
 **Pit solver** is *Automatic* by default: it uses the graphics card if it can, and
 OR-Tools on the processor if not.
 
+## Blocks that can never pay
+
+Before planning, Motherlode finds the *ultimate pit*: the blocks that could be
+worth digging even with no limits and no waiting. It plans only with those. The
+best plan is worth the same, but the problem can be much smaller: mclaughlin goes
+from 2,140,342 blocks to 180,749.
+
+Minimums, grade targets and ratios can make a losing block useful, so any block
+that could help with one stays, with everything above it. The Summary tab says
+how many stay. To plan with every block, untick **Leave out blocks that can
+never pay**. The 3D view shows only the blocks planned with.
+
 ## Processing that changes tonnes and grade
 
 Add a **content** (such as Fe) on the left, and say in each yield how much of it
@@ -109,6 +121,7 @@ In `src/motherlode`:
 | `bz_stockpiles.py`, `bz_network.py` | add stockpiles, then the transportation network |
 | `network_contents.py` | follows contents such as Fe through processing options |
 | `rounding*.py` | turn the LP's answer into a block-by-block schedule |
+| `pit_limit.py` | finds the blocks that could be worth digging |
 | `minelib.py` | reads MineLib files |
 | `network_spec.py`, `network_solve.py` | problem files, and solving them |
 | `network_studio.py`, `pages/` | the web page |
