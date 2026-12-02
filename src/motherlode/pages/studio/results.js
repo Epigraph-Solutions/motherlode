@@ -155,27 +155,110 @@ function refreshResults() {
   if (!$("#right").contains(document.activeElement)) renderRight();
   renderDrawer();
 }
+// ---------------------------------------------------------------- the period shown
+// What happens in period t (0: all of them), for the timeline and its tip.
+function periodFacts(t) {
+  const r = currentStage(), p = result.data.problem, of = (v) => (t ? v[t - 1] : sum(v));
+  const builds = [];
+  for (const [id, shares] of Object.entries(r.builds)) {
+    const share = of(shares), name = p.investments.find((i) => i.id === id)?.name || id;
+    if (share > 0.001) builds.push(share > 0.999 ? name : `${Math.round(share * 100)}% of ${name}`);
+  }
+  return { dug: amount(of(r.mined), "t"), value: short(of(r.discounted_value)), builds };
+}
+const periodName = (t) => (t ? `Period ${t}` : "All periods");
+// Made once and then updated, so it can be dragged while the rest is redrawn.
+const timeline = (() => {
+  const last = () => result.data.result.periods;
+  const pick = (t) => {
+    t = Math.max(0, Math.min(last(), t));
+    if (playing) { stopPlaying(); renderDrawer(); }
+    if (t !== result.period) setPeriod(t);
+  };
+  const playButton = h("button", { class: "btn small play", onclick: () => play() });
+  const menu = h("select", { "aria-label": "Period shown", onchange: () => pick(Number(menu.value)) });
+  const readout = h("div", { class: "readout" });
+  const under = (e) => {  // the period at the pointer
+    const all = [...track.children];
+    const k = all.findIndex((c) => e.clientX < c.getBoundingClientRect().right);
+    return k < 0 ? all.length - 1 : k;
+  };
+  const tipAt = (e) => {
+    const t = under(e), f = periodFacts(t);
+    showTip(e, periodName(t), [[f.dug, "dug"], [f.value, "discounted value"], ...f.builds.map((b) => [b, "built"])]);
+  };
+  const track = h("div", {
+    class: "track", role: "slider", tabindex: 0, "aria-label": "Period shown", "aria-valuemin": 0,
+    onpointerdown: (e) => { if (e.button) return; track.setPointerCapture(e.pointerId); pick(under(e)); },
+    onpointermove: (e) => { tipAt(e); if (track.hasPointerCapture(e.pointerId)) pick(under(e)); },
+    onpointerleave: hideTip,
+    onpointercancel: hideTip,
+    onkeydown: (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = { ArrowRight: result.period + 1, ArrowUp: result.period + 1, ArrowLeft: result.period - 1, ArrowDown: result.period - 1, Home: 0, End: last() }[e.key];
+      if (t !== undefined) { e.preventDefault(); pick(t); }
+    },
+  });
+  let drawn = null;
+  const thin = () => {  // number as many periods as there is room for
+    const cells = [...track.children].slice(1), room = cells[0]?.getBoundingClientRect().width || 0;
+    const every = [1, 2, 5, 10, 20, 50, 100].find((k) => k * room >= 22) || 100;
+    cells.forEach((c, i) => {
+      c.classList.toggle("quiet", every > 1 && (i + 1) % every !== 0 && i > 0);
+      // The number shown covers those right beside it.
+      c.classList.toggle("near", result.period > 0 && i + 1 !== result.period && Math.abs(i + 1 - result.period) * room < 24);
+    });
+  };
+  new ResizeObserver(() => drawn && thin()).observe(track);
+  function fill(r) {
+    const most = Math.max(...r.mined, 1e-9);
+    track.replaceChildren(h("div", { class: "cell all" }, h("div", { class: "col" }), h("i", { class: "dot" }), h("span", {}, "All")),
+      ...r.mined.map((v, k) => h("div", { class: "cell" },
+        h("div", { class: "col" }, periodFacts(k + 1).builds.length > 0 && h("b", { class: "build" }), h("div", { class: "fill", style: `height:${v > 0 ? Math.max(4, (v / most) * 100) : 0}%` })),
+        h("i", { class: "dot" }), h("span", {}, k + 1))));
+    menu.replaceChildren(...Array.from({ length: last() + 1 }, (_, t) => h("option", { value: t }, periodName(t))));
+    track.setAttribute("aria-valuemax", last());
+    drawn = r;
+    thin();
+  }
+  return function () {
+    const box = $("#timeline"), r = currentStage(), was = !box.hidden;
+    box.hidden = !r;
+    if (was !== !!r) requestAnimationFrame(() => spec && fit());
+    if (!r) { drawn = null; return; }
+    if (!box.firstChild) box.append(playButton, menu, track, readout);
+    if (drawn !== r) fill(r);
+    else thin();
+    const t = result.period, f = periodFacts(t);
+    playButton.textContent = playing ? "Pause" : "▶ Play";
+    menu.value = t;
+    [...track.children].forEach((c, k) => c.classList.toggle("now", k === t));
+    track.classList.toggle("one", t > 0);
+    const line = [`${f.dug} dug`, `discounted value ${f.value}`];
+    track.setAttribute("aria-valuenow", t);
+    track.setAttribute("aria-valuetext", [periodName(t), ...line, ...f.builds.map((b) => `builds ${b}`)].join(", "));
+    readout.replaceChildren(h("div", {}, h("b", {}, f.dug), " dug"), h("div", {}, h("b", {}, f.value), " discounted value"),
+      f.builds.length > 0 && h("div", { class: "builds", title: f.builds.join(", ") }, "Builds " + f.builds.join(", ")) || "");
+  };
+})();
 function renderDrawer() {
   document.body.classList.toggle("results", !!shown());
   const bar = $("#bar"), body = $("#body"), closed = $("#drawer").classList.contains("closed");
-  const stages = Object.keys(result?.data.result?.stages || {}), slider = bar.querySelector("input"), sliding = slider && slider === document.activeElement;
+  const stages = Object.keys(result?.data.result?.stages || {});
   const tabs = [["summary", "Results"], ["progress", "Progress"], ["table", "Table"], ["log", "Log"], ["runs", "Past runs"]];
   const pickTab = (k) => { tab = k; openDrawer(true); if (k === "runs") runs = null; renderDrawer(); };
-  const range = shown() && h("input", { type: "range", min: 0, max: result.data.result.periods, step: 1, "aria-label": "Period shown", oninput: (e) => setPeriod(Number(e.target.value)) });
-  if (range) range.value = result.period;
   const page = stages.length && `/runs/${encodeURIComponent(result.run)}/${currentStage().page}`;
   bar.replaceChildren(...[
     h("button", { class: "btn quiet small", "aria-label": closed ? "Open the results" : "Close the results", onclick: () => { openDrawer(closed); renderDrawer(); } }, closed ? "▴" : "▾"),
     h("div", { class: "tabs" }, tabs.map(([k, t]) => h("button", { class: "btn small", "aria-pressed": String(!closed && tab === k), onclick: () => pickTab(k) }, t))),
     busy() && h("div", { class: "progress" }, h("span", { class: "spin" }), job.stage || "Working", h("span", { id: "clock", class: "hint flat" }, clock())),
     stages.length > 0 && h("div", { class: "seg" }, stages.map((k) => h("button", { "aria-pressed": String(result.stage === k), onclick: () => { result.stage = k; result.show = true; refreshResults(); } }, STAGE[k]))),
-    range && h("button", { class: "btn small", onclick: play }, playing ? "Pause" : "▶ Play"), range, range && h("span", { class: "label" }, result.period ? `Period ${result.period}` : "All periods"),
     result?.stale && result.show && h("span", { class: "stale" }, "The problem has changed since this run"),
     h("span", { class: "grow" }),
     page && h("a", { class: "btn small", href: page, target: "_blank", rel: "noopener" }, "3D view"),
     stages.length > 0 && h("button", { class: "btn small", onclick: () => { result.show = !result.show; refreshResults(); } }, result.show ? "Hide flows" : "Show flows"),
   ].filter(Boolean));
-  if (sliding && range) range.focus();
+  timeline();
   if (closed) return;
   const top = body.scrollTop, left = body.scrollLeft, atEnd = body.scrollHeight - top - body.clientHeight < 40;
   body.replaceChildren({ summary: summaryTab, progress: progressTab, table: tableTab, log: logTab, runs: runsTab }[tab]());

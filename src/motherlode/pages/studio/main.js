@@ -145,7 +145,7 @@ $("#bIn").onclick = () => zoomMiddle(1.2);
 $("#bOut").onclick = () => zoomMiddle(1 / 1.2);
 addEventListener("keydown", (e) => {
   if (!spec || dlg.open) return;
-  const el = document.activeElement, typing = /^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName) && el.type !== "range";
+  const el = document.activeElement, typing = /^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName);
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   const run = (f) => { e.preventDefault(); f(); };
   if (mod && k === "s") run(quickSave);
