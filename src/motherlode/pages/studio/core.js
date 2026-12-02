@@ -120,7 +120,14 @@ const labelOf = (kind, id) => find(kind, id)?.name || id;
 const unitOf = (id) => find("materials", id)?.unit || "unit";
 const numPeriods = () => Math.max(1, Math.min(200, Math.floor(Number(spec.pit.periods) || 1)));
 const stored = (m) => !(blank(m.capacity) || Number(m.capacity) === 0);
-const optional = (p) => spec.investments.some((i) => i.resource in p.use);
+// The investments a process or destination waits for. A destination only
+// waits for a resource with limit 0 to start with: adding to the mining fleet
+// doesn't make every destination optional.
+const startsAtZero = (r) => !!r && valueOf("resources", r.id, "upper", Array.isArray(r.upper) ? r.upper[0] : r.upper) === 0;
+const capitalOf = (kind, item) => (kind === "destinations" || kind === "processes")
+  ? spec.investments.filter((i) => i.resource in item.use && (kind === "processes" || startsAtZero(find("resources", i.resource)))) : [];
+// A resource every destination uses, that isn't something still to be built.
+const miningResource = (test = () => true) => spec.resources.find((r) => test(r) && !startsAtZero(r) && spec.destinations.length && spec.destinations.every((d) => r.id in d.use));
 const blockTonnes = () => (blank(spec.pit.tonnes) ? "1" : spec.pit.tonnes);
 
 function newId(prefix) {
@@ -135,8 +142,8 @@ function newName(kind, base) {
 function normalise(p) {  // fill in what a file may leave out
   for (const k of LISTS) p[k] = p[k] || [];
   p.pit.fields = p.pit.fields || [];
-  p.solve = { precision: "accurate", max_flow: "ortools", schedule: true, restarts: 0, max_solves: 12, highs: "auto", ...(p.solve || {}) };
-  if (!["ortools", "gpu"].includes(p.solve.max_flow)) p.solve.max_flow = "ortools";  // a solver since removed
+  p.solve = { precision: "accurate", max_flow: "auto", schedule: true, restarts: 0, max_solves: 12, highs: "auto", ...(p.solve || {}) };
+  if (!["auto", "ortools", "gpu"].includes(p.solve.max_flow)) p.solve.max_flow = "auto";  // a solver since removed
   for (const d of p.destinations) d.use = d.use || {};
   for (const x of p.processes) for (const k of ["use", "outputs", "sinks"]) x[k] = x[k] || {};
   for (const b of p.blends) { b.destinations = b.destinations || []; b.processes = b.processes || {}; }

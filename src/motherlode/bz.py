@@ -10,6 +10,7 @@ and the master, are solved with Jaddle (pricing can also use an exact max
 flow, OR-Tools' or push-relabel on the GPU, see ``PeriodPricing``).
 """
 
+import functools
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -433,6 +434,9 @@ class GPUMaxClosure:
             pass
 
 
+MAX_FLOWS = ("auto", "ortools", "gpu")
+
+
 def gpu_free_memory():
     """Bytes of free GPU memory (0 if CUDA can't be queried)."""
     import ctypes
@@ -449,9 +453,39 @@ def gpu_memory(n, num_arcs):
     return 32e6 + 26.0 * num_arcs + 60.0 * n
 
 
+@functools.lru_cache(maxsize=1)
+def gpu_problem():
+    """Why the GPU solver can't be used here, or ``None`` if it can. Looked up
+    once per run, as it may have to compile the solver."""
+    import subprocess
+
+    try:
+        return None if gpu_free_memory() > 0 else "no NVIDIA graphics card was found"
+    except (OSError, subprocess.SubprocessError) as error:  # no nvcc, no g++, ...
+        return str(error)
+
+
+def choose_max_flow(name):
+    """The max-flow solver to use: ``name``, or for "auto", "gpu" if the GPU
+    solver can be used here and "ortools" if not."""
+    if name not in MAX_FLOWS:
+        raise ValueError(f"unknown max-flow solver {name!r}")
+    if name != "auto":
+        return name
+    return "ortools" if gpu_problem() else "gpu"
+
+
 def max_flow_closure(name, n, arcs):
-    """An exact max-flow closure solver: "ortools" (``ORToolsMaxClosure``) or
-    "gpu" (``GPUMaxClosure``, warm started)."""
+    """An exact max-flow closure solver: "ortools" (``ORToolsMaxClosure``),
+    "gpu" (``GPUMaxClosure``, warm started) or "auto" (the GPU if it can be
+    used and has the memory, else OR-Tools)."""
+    if name == "auto":
+        if choose_max_flow(name) == "gpu":
+            try:
+                return GPUMaxClosure(n, arcs)
+            except MemoryError as error:
+                print(f"{error}: using OR-Tools instead")
+        return ORToolsMaxClosure(n, arcs)
     if name == "ortools":
         return ORToolsMaxClosure(n, arcs)
     if name == "gpu":
@@ -504,7 +538,8 @@ class PeriodPricing:
     ``solver`` is "gpu", and OR-Tools' max flow (``ORToolsMaxClosure``)
     otherwise.
 
-    ``solver`` picks what solves the per-period closures: "ortools" (one
+    ``solver`` picks what solves the per-period closures: "auto" (the GPU if
+    it can be used, else OR-Tools), "ortools" (one
     OR-Tools max flow per period, in parallel worker processes), "gpu" (all
     periods in one warm-started ``GPUMaxClosure``) or "jaddle"
     (``MaxClosure``: all periods' closure LPs in one batched Jaddle solve,
@@ -521,7 +556,7 @@ class PeriodPricing:
         lp,
         workers=None,
         exact=True,
-        solver="ortools",
+        solver="auto",
         jaddle_options=None,
         memory_fraction=0.5,
         log=print,
@@ -534,7 +569,20 @@ class PeriodPricing:
         their closures in one warm-started ``GPUMaxClosure`` call; the exact
         solver is a ``GPUMaxClosure`` too. ``memory_fraction``: the share of
         free memory the per-period solvers (as many as fit, up to one per
-        period) may take; lower it to trade pricing speed for memory."""
+        period) may take; lower it to trade pricing speed for memory.
+        ``solver="auto"``: "gpu" if it can be used and has the memory for the
+        graphs, else "ortools"."""
+        if solver == "auto":
+            solver = choose_max_flow(solver)
+            if solver == "gpu":
+                try:
+                    self.__init__(lp, workers, exact, "gpu", jaddle_options, memory_fraction, log)
+                    return
+                except MemoryError as error:
+                    if log:
+                        log(f"{error}: using OR-Tools instead")
+                    self._exact = None  # frees what it put on the GPU
+                    solver = "ortools"
         if solver not in ("ortools", "gpu", "jaddle"):
             raise ValueError(f"unknown pricing solver {solver!r}")
         self.solver = solver

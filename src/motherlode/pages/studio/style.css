@@ -105,8 +105,8 @@ svg .t { font-weight: 600; font-size: 17px; }
 .pit .shape { fill: var(--pit-fill); stroke: var(--pit-line); }
 .destinations .shape { fill: var(--dest-fill); stroke: var(--dest-line); }
 .processes .shape { fill: var(--proc-fill); stroke: var(--proc-line); }
-.processes.opt .shape { fill: var(--opt-fill); stroke: var(--opt-line); stroke-dasharray: 7 5; }
-.processes.opt.built .shape { stroke-dasharray: none; }
+.node.opt .shape { fill: var(--opt-fill); stroke: var(--opt-line); stroke-dasharray: 7 5; }
+.node.opt.built .shape { stroke-dasharray: none; }
 .materials .shape { fill: var(--mat-fill); stroke: var(--mat-line); stroke-linejoin: round; }
 .sinks .shape { fill: var(--sink-fill); stroke: var(--sink-line); }
 .level { fill: var(--mat-line); opacity: .35; pointer-events: none; }

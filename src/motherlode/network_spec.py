@@ -22,6 +22,9 @@ solves them. A problem is a dict:
 - ``sinks``: where material leaves, earning ``price`` per unit. (The solver
   has no sinks: a process' value gets ``rate * price``.)
 - ``investments``: ``resource``, ``added``, ``capex``, ``first``, ``last``.
+  Whatever uses a resource with limit 0 waits for its investment: a process
+  (an optional plant) or a destination (an optional destination, whose every
+  block should use some of the resource).
 - ``blends``: a window ``lower``..``upper`` on the feed of ``destinations``
   and ``processes`` ({process id: grade}), with block formulas ``grade`` and
   ``tonnes``. A process' grade is a number, a formula, ``"worst"`` or
@@ -708,6 +711,7 @@ class _Compiler:
         network = bzn.Network(materials, outputs, processes, investments)
         self._blends(network, bzn)
         self._flow_warnings(network, upper)
+        self._open_early(uses, upper, tonnes, investments)
         self._minimums(lower, uses, processes)
         problem = Problem(
             profit, uses, lower, upper, discount, network, [d.get("name") or d["id"] for d in lists["destinations"]],
@@ -813,6 +817,22 @@ class _Compiler:
             issues.warning(f"{patterns:,.0f} combinations of builds: the search may be slow. Narrow the build periods",
                            "investments", lists["investments"][0]["id"], "first")
 
+    def _open_early(self, uses, upper, tonnes, investments):
+        """Blocks that can go to an optional destination before it is built,
+        because they use none of what is built for it."""
+        unbuilt = {i.resource for i in investments if upper[i.resource, 0] <= 0}
+        for e, item in enumerate(self.lists["destinations"]):
+            waits = [r for r in unbuilt if self.lists["resources"][r - 1]["id"] in (item.get("use") or {})
+                     and self.lists["resources"][r - 1]["id"] not in self.ratios]
+            if not waits:
+                continue
+            free = int(((tonnes > 0) & ~(uses[e][waits] > 0).any(axis=0)).sum())
+            if free:
+                names = " or ".join(str(self.lists["resources"][r - 1].get("name")) for r in waits)
+                self.issues.warning(f"{self.name('destinations', item)}: {free:,} blocks use no {names}, so they can be "
+                                    "sent here before it is built", "destinations", item["id"],
+                                    f"use:{self.lists['resources'][waits[0] - 1]['id']}")
+
     def _minimums(self, lower, uses, processes):
         """Minimums no plan can meet: more than every block would use, for
         resources only blocks use. (The LP solver doesn't notice: it tries
@@ -884,7 +904,7 @@ def problem_size(problem):
 # --------------------------------------------------------------------------
 # Starting points.
 
-SOLVE = dict(precision="accurate", max_flow="ortools", schedule=True, restarts=0, max_solves=12, highs="auto")
+SOLVE = dict(precision="accurate", max_flow="auto", schedule=True, restarts=0, max_solves=12, highs="auto")
 
 
 def _constant(row):

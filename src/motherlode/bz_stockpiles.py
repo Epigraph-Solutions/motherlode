@@ -29,7 +29,7 @@ Run it as a script for a demo on MineLib's newman1 PCPSP with a synthetic
 low-grade stockpile:
 
     python -m motherlode.bz_stockpiles [name] [data directory] [--capacity 0 2e6 inf] [--mill-scale 0.6] [--crude]
-                             [--max-flow ortools|gpu] [--master-buckets 1]
+                             [--max-flow auto|ortools|gpu] [--master-buckets 1]
                              [--no-pit-reduction] [--pricing-memory 0.5]
 
 On newman1 as published the pit is mined out in three periods with mining,
@@ -856,10 +856,10 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--max-flow",
-        choices=["ortools", "gpu"],
-        default="ortools",
-        help="exact max flow for the nested pits and pricing: OR-Tools "
-        "or GPU push-relabel (closure_gpu.cu, compiled with nvcc on first use)",
+        choices=bz.MAX_FLOWS,
+        default="auto",
+        help="exact max flow for the nested pits and pricing: OR-Tools, GPU "
+        "push-relabel (closure_gpu.cu, compiled with nvcc on first use), or the GPU if it can be used (auto)",
     )
     parser.add_argument(
         "--master-buckets",

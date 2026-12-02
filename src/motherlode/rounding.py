@@ -724,6 +724,43 @@ def best_split(period, mix, profit, uses, lower, upper, discount):
     return split
 
 
+def destination_mix(sent, profit, uses, upper, dust=1e-3):
+    """Each block's destination mix in the LP, ``(nB, E)`` (its best
+    destination if barely dug), without what no period has room for, and
+    ``open_ever`` ``(nB, E)``: whether a block could go to a destination in
+    any period.
+
+    A destination is closed to a block in the periods when a resource it
+    needs there has limit 0 (a plant not built yet). An LP solved to a
+    tolerance sends specks of blocks there all the same, and a speck is
+    enough to leave a block without room. So a destination that is always
+    closed to a block drops out of its mix, and one that is sometimes closed
+    drops out if its share is below ``dust``. A resource some blocks use
+    negatively is a ratio, not a capacity, and closes nothing."""
+    E, nB = profit.shape[1], profit.shape[0]
+    closed_ever, closed_always = np.zeros((nB, E), bool), np.zeros((nB, E), bool)
+    for r in np.flatnonzero((upper <= 0).any(axis=1)):
+        if any((uses[e][r] < 0).any() for e in range(E)):
+            continue
+        for e in range(E):
+            needs = uses[e][r] > 0
+            closed_ever[:, e] |= needs
+            if (upper[r] <= 0).all():
+                closed_always[:, e] |= needs
+    open_ever = ~closed_always
+    total = sent.sum(axis=0)  # (E, nB)
+    dug_total = total.sum(axis=0)
+    best = np.eye(E)[np.where(open_ever, profit, -np.inf).argmax(axis=1)]
+    mix = np.where(dug_total[:, None] > 1e-6, (total / np.maximum(dug_total, 1e-12)).T, best)
+    drop = closed_always | (closed_ever & (mix < dust))
+    touched = np.flatnonzero((drop & (mix != 0)).any(axis=1))
+    if len(touched):
+        kept = np.where(drop, 0.0, mix.clip(min=0.0))[touched]
+        share = kept.sum(axis=1, keepdims=True)
+        mix[touched] = np.where(share > dust, kept / np.maximum(share, 1e-12), best[touched])
+    return mix, open_ever
+
+
 def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
                   restarts=0, workers=None, spill_dir=None, log=print):
     """Run TopoSort with the expected-time priority, with three tie-breaks and with or without bumping, every pass
@@ -743,10 +780,7 @@ def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
     csr, succs = _arc_graph(arcs, nB)
 
     # The LP's destination mix per block (its best destination if barely dug).
-    total = sent.sum(axis=0)  # (E, nB)
-    dug_total = total.sum(axis=0)
-    best = np.eye(E)[profit.argmax(axis=1)]  # (nB, E)
-    mix = np.where(dug_total[:, None] > 1e-6, (total / np.maximum(dug_total, 1e-12)).T, best)
+    mix, open_ever = destination_mix(sent, profit, uses, upper)
     q = sum(uses[e] * mix[:, e][None, :] for e in range(E))  # (R, nB)
 
     expected = monotone((1.0 - X).sum(axis=0), levels)
@@ -766,7 +800,7 @@ def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
     # with the zone.
     start = perf_counter()
     members = X[-1] >= 0.5  # the candidates of the expected-time priority
-    own_value = np.maximum(profit.max(axis=1), 0.0)
+    own_value = np.maximum(np.where(open_ever, profit, -np.inf).max(axis=1), 0.0)
     capacity = np.where(np.isfinite(upper), np.abs(upper), np.nan)
     per_period = np.nanmean(capacity, axis=1)  # (R,) typical capacity per resource
     load = np.zeros(nB)

@@ -119,6 +119,11 @@ def best_flows(lp, period, profit, discount, integral_builds=True, rtol=1e-9, ti
     dug = np.flatnonzero(period >= 0)
     n, p = len(dug), period[dug]
     nY, nu = n * E, len(lp.g)
+    if nY + nu == 0:  # nothing dug and nothing else to decide
+        short = float(np.minimum(lp.d, 0.0).min(initial=0.0))
+        if short < -rtol:
+            return None, None, -np.inf, "nothing dug, but the limits need something"
+        return np.zeros((nB, E)), np.zeros(0), 0.0, "nothing to decide"
     columns = ((p[:, None] * E + np.arange(E)[None, :]) * nB + dug[:, None]).ravel()
     A = sp.hstack([lp.Y.tocsc()[:, columns], lp.F]).tocsr()
     b = lp.d + rtol * np.maximum(np.abs(lp.d), 1.0)

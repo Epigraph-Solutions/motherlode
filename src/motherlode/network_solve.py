@@ -19,7 +19,6 @@ import gc
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from time import perf_counter
@@ -152,15 +151,14 @@ def solve(path, out=None):
     tolerance = dict(primal_feasibility_tolerance=tol, dual_feasibility_tolerance=tol, dual_gap_tolerance=tol)
     gap_tolerance = 1e-3 if crude else 1e-5
     max_flow = settings["max_flow"]
-    if max_flow not in ("ortools", "gpu"):
+    if max_flow not in bz.MAX_FLOWS:
         raise SystemExit(f"unknown max-flow solver {max_flow!r}")
-    if max_flow == "gpu":
-        try:
-            found = bz.gpu_free_memory() > 0
-        except (OSError, subprocess.SubprocessError) as error:  # no nvcc, no g++, ...
-            raise SystemExit(f"The graphics card solver can't be used: {error}\nSet the pit solver to OR-Tools instead.")
-        if not found:
-            raise SystemExit("No NVIDIA graphics card was found. Set the pit solver to OR-Tools instead.")
+    if max_flow == "gpu" and bz.gpu_problem():
+        raise SystemExit(f"The graphics card solver can't be used: {bz.gpu_problem()}\n"
+                         "Set the pit solver to Automatic or OR-Tools instead.")
+    if max_flow == "auto":
+        print("Pit solver: the graphics card" if bz.choose_max_flow(max_flow) == "gpu" else
+              f"Pit solver: OR-Tools ({bz.gpu_problem()})")
     pad_master = bz.set_master_buckets(1.0)
 
     folder = paths.minelib_data() / pit.name

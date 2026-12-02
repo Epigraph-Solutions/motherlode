@@ -1,8 +1,8 @@
 # Motherlode
 
 Plans open-pit mines: which blocks to dig, when, and where to send them. It can
-model stockpiles, a network of processing steps, plants you might build, and
-limits on ore grade. You draw the problem on a web page that runs on your own
+model stockpiles, a network of processing steps, plants and destinations you
+might build, and limits on ore grade. You draw the problem on a web page that runs on your own
 computer, press **Solve**, and look at the schedule.
 
 Powered by [Jaddle](https://github.com/BrendanVR/Jaddle), from Epigraph Solutions.
@@ -57,7 +57,8 @@ unzip its files there.
 
 `problems/Newman1 processing demo.json` is an example. It needs newman1.
 
-On a processor-only install, keep **Pit solver** set to OR-Tools.
+**Pit solver** is *Automatic* by default: it uses the graphics card if it can, and
+OR-Tools on the processor if not.
 
 ## What's in here
 

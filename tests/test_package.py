@@ -71,6 +71,93 @@ def test_solve(home):
     assert (home / "runs" / "tiny" / "schedule.html").is_file()
 
 
+def test_pit_solver(home, monkeypatch):
+    """Automatic uses the graphics card if it works, and otherwise OR-Tools."""
+    spec = network_spec.TEMPLATES["plain"](network_spec.load_pit("tiny"))
+    assert spec["solve"]["max_flow"] == "auto"
+    spec["solve"].update(highs="never", schedule=False)
+    bound = {}
+    for name, hidden in (("any", False), ("none", True)):
+        if hidden:
+            monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+        bound[name] = solved(home, spec, name)["lp"]["bound"]
+    assert np.isclose(bound["any"], bound["none"], rtol=1e-4)
+
+
+def test_pit_solver_fallback(monkeypatch):
+    """No room on the graphics card: OR-Tools solves it."""
+    from motherlode import bz
+
+    class Full:
+        def __init__(self, *_, **__):
+            raise MemoryError("no room")
+
+    monkeypatch.setattr(bz, "gpu_problem", lambda: None)
+    monkeypatch.setattr(bz, "GPUMaxClosure", Full)
+    with pytest.raises(MemoryError):
+        bz.max_flow_closure("gpu", 2, np.array([[0, 1]]))
+    solver = bz.max_flow_closure("auto", 2, np.array([[0, 1]]))
+    assert solver(np.array([3.0, -1.0]))[0].tolist() == [True, True]
+    solver.close()
+
+
+def optional_plant(capex, only=False):
+    """The tiny mine with a second, better plant to build, or (``only``) with
+    its own plant to build."""
+    spec = network_spec.TEMPLATES["plain"](network_spec.load_pit("tiny"))
+    spec["solve"].update(highs="never")
+    plant = next(d for d in spec["destinations"] if "r2" in d["use"])
+    if only:
+        resource = next(r for r in spec["resources"] if r["id"] == "r2")
+        resource["upper"] = 0
+    else:
+        resource = dict(id="r3", name="Second plant", unit="t", lower=None, upper=0, box=False)
+        spec["resources"].append(resource)
+        spec["destinations"].append(dict(id="d3", name="Second plant", profit=f"({plant['profit']}) * 1.1",
+                                         use={"r1": plant["use"]["r1"], "r3": "1000"}))
+    spec["investments"].append(dict(id="i1", name="Build", resource=resource["id"], added=8000, capex=capex,
+                                    first=2, last=3))
+    return spec
+
+
+def solved(home, spec, name):
+    (home / f"{name}.json").write_text(json.dumps(spec))
+    done = subprocess.run([sys.executable, "-m", "motherlode", "solve", f"{name}.json"], cwd=home,
+                          capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads((home / "runs" / name / "result.json").read_text())["stages"]
+
+
+def test_optional_destination(home):
+    """A destination that has to be built: built if cheap, never if dear, and
+    not used before it is."""
+    cheap = solved(home, optional_plant(2000), "cheap")["schedule"]
+    built = cheap["builds"]["i1"]
+    sent = cheap["destinations"]["d3"]
+    assert sum(built) == 1 and built[0] == built[3] == 0
+    assert sum(sent) > 0 and not any(sent[:built.index(1)])
+
+    dear = solved(home, optional_plant(1e7), "dear")["schedule"]
+    assert not any(dear["builds"]["i1"]) and not any(dear["destinations"]["d3"])
+    # Never built, it must not get in the way of the rest of the schedule.
+    assert dear["value"] > 0.75 * dear["bound"]
+    assert cheap["value"] > dear["value"]
+
+    # Nothing is worth digging.
+    nothing = solved(home, optional_plant(1e7, only=True), "nothing")["schedule"]
+    assert nothing["value"] == 0 and not any(nothing["mined"])
+
+
+def test_destination_open_early(home):
+    """Blocks that use none of what is built are pointed out."""
+    pit = network_spec.load_pit("tiny")
+    spec = optional_plant(2000)
+    warnings = lambda: [i["message"] for i in network_spec.compile_problem(spec, pit)[1] if "before it is built" in i["message"]]  # noqa: E731
+    assert not warnings()
+    spec["destinations"][-1]["use"]["r3"] = "where(z > 1, 1000, 0)"
+    assert len(warnings()) == 1
+
+
 def test_page(home):
     """The command serves the page, all its files, and the mine."""
     port = 18765

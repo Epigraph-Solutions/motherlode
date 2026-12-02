@@ -22,12 +22,13 @@
 #
 #     python examples/minelib_bz.py [name] [data directory] [--problem cpit|pcpsp] [--crude]
 #                          [--pricing periods|jaddle|ortools|gpu]
-#                          [--max-flow ortools|gpu] [--master-buckets 1]
+#                          [--max-flow auto|ortools|gpu] [--master-buckets 1]
 #
 # `--pricing` picks the pricing solver and `--max-flow` the exact max flow
 # behind the default "periods" pricing and the ultimate pit: OR-Tools'
 # push-relabel or GPU push-relabel (`closure_gpu.cu`, compiled with nvcc on
-# first use). See "Pricing solver" below.
+# first use), or the GPU if it can be used (`auto`, the default). See
+# "Pricing solver" below.
 #
 # `--master-buckets` sets how finely BZ's master LP is padded so that Jaddle
 # can reuse its compiled solver between iterations: the number of padded
@@ -114,10 +115,10 @@ GAP_TOLERANCE = 1e-5
 # for "periods".
 PRICING = "periods"
 # The exact max flow for "periods" (its per-period closures and exact solve)
-# and its ultimate pit: "ortools" or "gpu" (bz.GPUMaxClosure, warm started;
+# and its ultimate pit: "auto", "ortools" or "gpu" (bz.GPUMaxClosure, warm started;
 # with "periods", all periods' closures in one batched GPU solve). See
 # bench_pricing.py to compare them.
-MAX_FLOW = "ortools"
+MAX_FLOW = "auto"
 PRICING_WORKERS = (
     None  # "periods": parallel max flows; None = up to one per period, as memory allows
 )
@@ -145,7 +146,7 @@ if CRUDE:
 PRICING = PRICING_OPTION or PRICING
 MAX_FLOW = MAX_FLOW_OPTION or MAX_FLOW
 assert PRICING in ("periods", "jaddle", "ortools", "gpu"), PRICING
-assert MAX_FLOW in ("ortools", "gpu"), MAX_FLOW
+assert MAX_FLOW in bz.MAX_FLOWS, MAX_FLOW
 print(
     f"Pricing: {PRICING}"
     + (f" with {MAX_FLOW} max flows" if PRICING == "periods" else "")

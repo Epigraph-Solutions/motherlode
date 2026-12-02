@@ -294,7 +294,7 @@
  "blends": [],
  "solve": {
   "precision": "accurate",
-  "max_flow": "ortools",
+  "max_flow": "auto",
   "schedule": true,
   "restarts": 0,
   "max_solves": 12,

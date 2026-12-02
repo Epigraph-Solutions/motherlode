@@ -48,6 +48,13 @@ function renderLeft() {
         p.use[r.id] = 1;
         addInvestment(r);
         return { kind: "processes", id: p.id };
+      }),
+      add("Optional destination", "o", "Somewhere to send blocks that has to be paid for and built first", (x, y) => {
+        const d = addDestination(x, y), r = addResource("New destination", 0);
+        d.name = newName("destinations", r.name);
+        d.use[r.id] = blockTonnes();
+        addInvestment(r);
+        return { kind: "destinations", id: d.id };
       })),
     h("h2", {}, "Pit"),
     h("button", { class: "row" + (sel?.kind === "pit" ? " on" : ""), onclick: () => select({ kind: "pit" }) }, h("b", {}, spec.pit.instance), h("span", {}, pit ? `${short(pit.blocks)} blocks` : "")),
@@ -270,7 +277,7 @@ function problemPanel() {
     section("Size", h("div", { class: "hint flat", id: "size" }, sizeText())),
     section("How to solve it",
       selectField("Precision", [["accurate", "Accurate (gap 0.001%)"], ["crude", "Quick (gap 0.1%)"]], () => v.precision, (x) => { v.precision = x; }, "Quick suits big pits, but may break limits a little.", false),
-      selectField("Pit solver", [["ortools", "OR-Tools (processor)"], ["gpu", "Push-relabel (graphics card)"]], () => v.max_flow, (x) => { v.max_flow = x; }, null, false),
+      selectField("Pit solver", [["auto", "Automatic"], ["ortools", "OR-Tools (processor)"], ["gpu", "Push-relabel (graphics card)"]], () => v.max_flow, (x) => { v.max_flow = x; }, "Automatic uses the graphics card if it can, else OR-Tools.", false),
       checkField("Make a block schedule", () => v.schedule, (x) => { v.schedule = x; }, "Gives each block one period. The LP alone may split blocks across periods."),
       h("div", { class: "two" }, intField("Extra random tries", () => v.restarts, (x) => { v.restarts = x; }, "restarts", 0, 10000), intField("Most build plans to solve", () => v.max_solves, (x) => { v.max_solves = x; }, "max_solves", 1, 10000)),
       selectField("Compare with HiGHS", [["auto", "On small problems"], ["always", "Always"], ["never", "Never"]], () => v.highs, (x) => { v.highs = x; }, "A second solver that checks the LP's value.", false))];

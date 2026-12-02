@@ -35,13 +35,17 @@ function edges() {
   const out = [];
   const add = (type, from, to, item, pick, more) => {
     const a = nodeOf(...from), b = nodeOf(...to);
+    if (more?.opt && !more.opt.length) more = { ...more, opt: null };
     if (a && b) out.push({ type, from: from.join("/"), to: to.join("/"), a, b, item, pick, ...more });
   };
   for (const d of spec.destinations) add("dig", ["pit"], ["destinations", d.id], d, { kind: "destinations", id: d.id });
-  for (const o of spec.outputs) add("yield", ["destinations", o.destination], ["materials", o.material], o, { kind: "outputs", id: o.id });
+  for (const o of spec.outputs) {
+    const d = find("destinations", o.destination);
+    add("yield", ["destinations", o.destination], ["materials", o.material], o, { kind: "outputs", id: o.id }, { opt: d && capitalOf("destinations", d) });
+  }
   for (const p of spec.processes) {
     const link = (to, id) => ({ kind: "link", process: p.id, to, id });
-    const opt = optional(p), me = ["processes", p.id];
+    const opt = capitalOf("processes", p), me = ["processes", p.id];
     if (!blank(p.input)) add("feed", ["materials", p.input], me, p, link("input", p.input));
     for (const m of Object.keys(p.outputs)) add("make", me, ["materials", m], p, link("outputs", m), { opt });
     for (const k of Object.keys(p.sinks)) add("sell", me, ["sinks", k], p, link("sinks", k), { opt });
@@ -185,10 +189,10 @@ function flowUnit(e) {
   if (e.type === "dig") return "t";
   return (e.b.kind === "materials" ? e.b.item.unit : find("materials", e.item.input)?.unit) || "";
 }
-function builtShare(p) {  // of an optional process' capital, by the period shown
+function builtShare(capital) {  // of these investments, by the period shown
   const r = shown();
   if (!r) return 0;
-  const shares = spec.investments.filter((i) => i.resource in p.use && r.builds[i.id])
+  const shares = capital.filter((i) => r.builds[i.id])
     .map((i) => sum(result.period ? r.builds[i.id].slice(0, result.period) : r.builds[i.id]));
   const most = Math.max(0, ...shares);
   return most > 0.001 ? most : 0;
@@ -238,7 +242,7 @@ function draw() {
 function drawEdge(e, top, lit) {
   const colour = e.opt ? "opt-line" : COLOUR[e.type], flow = e.now != null, none = flow && Math.abs(e.now) < 1e-3;
   const w = !flow ? 2 : none ? 1.3 : 1.4 + 9 * Math.min(1, Math.max(0, e.now / top));
-  const cls = ["edge", e.type !== "dig" && same(sel, e.pick) && "sel", e.opt && builtShare(e.item) < 0.999 && "dash", none && "none", lit && "dim"].filter(Boolean).join(" ");
+  const cls = ["edge", e.type !== "dig" && same(sel, e.pick) && "sel", e.opt && builtShare(e.opt) < 0.999 && "dash", none && "none", lit && "dim"].filter(Boolean).join(" ");
   const g = s("g", { class: cls, style: `--c:var(--${colour})`, onclick: () => select(e.pick) }, titled(`${e.a.item.name || "Pit"} → ${e.b.item.name}`));
   for (const c of [e.trunk, e.curve]) {
     if (!c) continue;
@@ -293,20 +297,22 @@ function captionOf(n) {  // the second line of a destination or process
   if (!blank(item.note)) return item.note;
   const v = valueOf("processes", id, "value", blank(item.value) ? 0 : item.value);
   const capped = !blank(item.limit) || Object.keys(item.use).some((k) => { const u = find("resources", k)?.upper; return !blank(u) && u !== "inf"; });
-  return [v ? `${v > 0 ? "+" : ""}${fmt(v, 3)}/${unit}` : "", optional(item) ? "0 until built" : capped ? "capped" : "uncapped"].filter(Boolean).join(" · ");
+  return [v ? `${v > 0 ? "+" : ""}${fmt(v, 3)}/${unit}` : "", capitalOf(kind, item).length ? "0 until built" : capped ? "capped" : "uncapped"].filter(Boolean).join(" · ");
 }
-function buildText(p) {
+function buildText(capital) {
   const r = shown();
   if (!r) return "OPTIONAL CAPITAL · build[τ]";
-  const inv = spec.investments.find((i) => i.resource in p.use), shares = r.builds[inv.id] || [];
+  // With several, the one built first.
+  const start = (i) => { const k = (r.builds[i.id] || []).findIndex((x) => x > 0.001); return k < 0 ? Infinity : k; };
+  const inv = [...capital].sort((a, b) => (start(a) > start(b)) - (start(a) < start(b)))[0], shares = r.builds[inv.id] || [];
   const first = shares.findIndex((x) => x > 0.001), all = sum(shares);
   if (first < 0) return "NEVER BUILT";
   return shares[first] > 0.999 ? `BUILT IN PERIOD ${first + 1}` : `${Math.round(all * 100)}% BUILT, FROM PERIOD ${first + 1}`;
 }
 function drawNode(n, lit) {
   const { kind, id, item, x, y, w, h: tall } = n, r = shown(), cx = midX(n);
-  const opt = kind === "processes" && optional(item);
-  const cls = ["node", kind, sel?.kind === kind && (kind === "pit" || sel.id === id) && "sel", opt && "opt", opt && builtShare(item) > 0.999 && "built", lit && !lit.has(kind + "/" + id) && "dim"];
+  const capital = capitalOf(kind, item || spec.pit), opt = capital.length > 0;
+  const cls = ["node", kind, sel?.kind === kind && (kind === "pit" || sel.id === id) && "sel", opt && "opt", opt && builtShare(capital) > 0.999 && "built", lit && !lit.has(kind + "/" + id) && "dim"];
   const g = s("g", {
     class: cls.filter(Boolean).join(" "), tabindex: 0, role: "button", "aria-label": `${KIND[kind]} ${item.name || ""}`, "data-kind": kind, "data-id": id ?? "pit",
     onpointerdown: (e) => startDrag(e, [n], kind === "pit" ? { kind } : { kind, id }),
@@ -325,11 +331,11 @@ function drawNode(n, lit) {
   if (kind === "pit") {
     for (const f of [0.23, 0.47, 0.71]) g.append(s("line", { x1: x + 24 + f * 40, x2: x + w - 24 - f * 40, y1: y + tall * f, y2: y + tall * f, stroke: "var(--pit-line)", "stroke-opacity": 0.45, "stroke-width": 1.5 }));
     g.append(label(cx, y + tall + 30, cut(item.name || "Open pit", 24), "t", "middle"));
-    const mining = spec.resources.find((m) => !m.box && spec.destinations.length && spec.destinations.every((d) => m.id in d.use));
+    const mining = miningResource((m) => !m.box);
     lines([pit ? `${commas(pit.blocks)} blocks` : "reading…", `${numPeriods()} periods`, r ? `${amount(now(r.mined), "t")} dug` : mining ? `${mining.name.toLowerCase()} ${limitText(mining)}` : ""], y + tall + 55, 22, 26);
   } else if (kind === "destinations" || kind === "processes") {
     g.append(label(x + 19, y + 33, cut(item.name, 24), "t"), label(x + 19, y + 59, cut(captionOf(n), 25), "m"));
-    if (opt) g.append(label(x, y + tall + 21, buildText(item), "m cap"));
+    if (opt) g.append(label(x, y + tall + 21, buildText(capital), "m cap"));
     let k = 0;
     for (const b of spec.blends) if (blendUsers(b).has(kind + "/" + id)) {
       const dx = x + w - 16 - 17 * k++;
@@ -515,7 +521,7 @@ function connect(n, kind, id) {
 function addDestination(x, y) {
   const d = { id: newId("d"), name: newName("destinations", "Destination"), profit: "", use: {}, x: Math.round(x), y: Math.round(y) };
   // Digging costs what it does elsewhere.
-  const mining = spec.resources.find((r) => spec.destinations.length && spec.destinations.every((o) => r.id in o.use));
+  const mining = miningResource();
   if (mining) d.use[mining.id] = spec.destinations[0].use[mining.id];
   if (pit?.destinations) d.profit = spec.destinations[0]?.profit || "profit0";
   spec.destinations.push(d);
