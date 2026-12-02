@@ -67,7 +67,7 @@ def build_problems(name, data_dir, out_path):
     tolerance = dict(
         primal_feasibility_tolerance=1e-7, dual_feasibility_tolerance=1e-7, dual_gap_tolerance=1e-7
     )
-    _, mu, _, _ = bz.solve_master(lp, part, crossover=True, **tolerance)
+    _, mu, _ = bz.solve_master(lp, part, crossover=True, **tolerance)
     W = np.array([lp.cost - lp.D.T @ (mu * f) for f in (1.0, 1.03, 0.97)])
     np.savez(out_path, W=W, arcs=lp.arcs)
     print(

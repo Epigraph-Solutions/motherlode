@@ -190,7 +190,6 @@ def solve(path, out=None):
     if max_flow == "auto":
         print("Pit solver: the graphics card" if bz.choose_max_flow(max_flow) == "gpu" else
               f"Pit solver: OR-Tools ({bz.gpu_problem()})")
-    pad_master = bz.set_master_buckets(1.0)
 
     folder = paths.minelib_data() / pit.name
     arcs = minelib.read_precedence(folder / f"{pit.name}.prec", pit.num_blocks)
@@ -239,7 +238,7 @@ def solve(path, out=None):
         print(f"{label}: {lp.n:,} block variables, {len(lp.g):,} flow and build variables, {len(lp.d):,} rows")
         begin = perf_counter()
         res = bzs.run_bz(lp, start_part if part is None else part, pricing, tolerance, gap_tolerance=gap_tolerance,
-                         crossover=False, exact_pricing=not crude, pad_master=pad_master, log=log)
+                         crossover=False, exact_pricing=not crude, log=log)
         res["violation"] = float(lp.violation(res["z"], res["u"]))
         print(f"BZ: {res['lower']:,.0f} (bound {res['upper']:,.0f}) in {perf_counter() - begin:.1f}s, "
               f"max violation {res['violation']:.1e}")

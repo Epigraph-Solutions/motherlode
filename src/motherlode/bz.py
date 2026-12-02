@@ -6,8 +6,9 @@ model, so it can run on real instances such as MineLib's (see
 ``examples/minelib_bz.py``). The scheduling LP uses the cumulative ("by") variables
 ``x[b, t] = 1`` if block ``b`` is dug by the end of period ``t``, stored at
 index ``t * num_blocks + b``. Both of BZ's LPs, the max-flow pricing problem
-and the master, are solved with Jaddle (pricing can also use an exact max
-flow, OR-Tools' or push-relabel on the GPU, see ``PeriodPricing``).
+and the master, are solved with Jaddle (for the master, racing HiGHS, see ``solve_lp``;
+pricing can also use an exact max flow, OR-Tools' or push-relabel on the GPU,
+see ``PeriodPricing``).
 """
 
 import functools
@@ -1059,147 +1060,68 @@ def build_schedule_lp(
     )
 
 
-# Master LP padding: sizes are rounded up to powers of this factor (from the
-# floor), so successive masters share a shape (see pad_lp). Set it with
-# set_master_buckets.
-MASTER_BUCKET_GROWTH = 2.0
-MASTER_BUCKET_FLOOR = 256
+def scale_lp(lp):
+    """``lp`` (a ``jl.LP`` with no equality rows) with its columns and rows
+    rescaled to similar sizes, and the factors to undo it: ``x = cols *
+    scaled x`` and ``duals = rows * scaled duals``.
 
-
-def set_master_buckets(per_doubling):
-    """Set the master padding ladder to ``per_doubling`` sizes for every
-    doubling of the master's size: 1 gives 256, 512, 1024, ... (the
-    default), 2 adds a size in between (steps of x1.41), 0.5 steps of x4.
-    More buckets mean less padding but more compiles as the master grows.
-    Returns whether to pad at all (``per_doubling > 0``)."""
-    global MASTER_BUCKET_GROWTH
-    if per_doubling < 0:
-        raise ValueError("the number of master buckets per doubling can't be negative")
-    if per_doubling > 0:
-        MASTER_BUCKET_GROWTH = 2.0 ** (1.0 / per_doubling)
-    return per_doubling > 0
-
-
-def _bucket(x):
-    """The smallest size on the padding ladder that is at least ``x``."""
-    size = MASTER_BUCKET_FLOOR
-    while size < x:
-        size = int(np.ceil(size * MASTER_BUCKET_GROWTH))
-    return size
-
-
-def pad_lp(lp):
-    """``lp`` (a ``jl.LP`` with no equality rows and finite upper bounds on
-    at least one column) padded so that its column count, inequality row
-    count and number of nonzeros all sit on the ``_bucket`` ladder.
-
-    Jaddle compiles its solver for each shape of LP, and the number of
-    nonzeros is part of that shape. BZ's master grows every iteration, so
-    without padding every master pays a fresh compile (seconds, against a
-    solve that can take well under one). Padded, consecutive masters share a
-    compiled solver until one of the three sizes outgrows its bucket.
-
-    The padding changes nothing about the solution:
-
-    - extra columns have cost 0 and bounds [0, 0];
-    - extra rows are ``sum of some columns <= sum of their upper bounds``,
-      which no point within the bounds can violate, so their duals are 0.
-      They take the extra nonzeros (coefficient 1 on columns with finite
-      upper bounds), plus one entry for each extra column.
-
-    Returns the padded LP; its first ``n`` columns and first ``m`` rows are
-    ``lp``'s (``n, m = lp.A_ineq.shape``)."""
+    Jaddle's accuracy test is relative to the size of the whole right-hand
+    side. The resource rows are in tonnes (1e6 and more) and the precedence
+    rows in fractions of a block, so unscaled, a solution that ignores the
+    precedences passes it (and HiGHS' interior point method loses accuracy
+    too). Each column is measured in its upper bound, each row is divided by
+    its largest entry, and the cost by its largest entry."""
     A = sp.csr_matrix(lp.A_ineq)
-    m, n = A.shape
     upper = np.asarray(lp.upper_bounds, dtype=np.float64)
-    finite = np.flatnonzero(np.isfinite(upper))
-    if len(finite) == 0:
-        raise ValueError("pad_lp needs a column with a finite upper bound")
-    n_pad = _bucket(n) - n
-    nnz_pad = _bucket(A.nnz + n_pad + 1) - A.nnz
-    fill = nnz_pad - n_pad  # entries on the real columns
-    rows = _bucket(m + -(-fill // len(finite)) + 1) - m
-    # Spread the fill entries evenly over the extra rows, each row on
-    # distinct (cyclically consecutive) finite-bounded columns.
-    per_row = np.full(rows, fill // rows)
-    per_row[: fill % rows] += 1
-    row_of = np.repeat(np.arange(rows), per_row)
-    start = np.r_[0, np.cumsum(per_row)[:-1]]
-    offset = np.arange(fill) - np.repeat(start, per_row)
-    cols = finite[(row_of * 7919 + offset) % len(finite)]  # 7919: vary the start column
-    rhs = np.bincount(row_of, weights=upper[cols], minlength=rows)
-    # One entry for each extra column, round-robin over the extra rows.
-    extra_cols = n + np.arange(n_pad)
-    extra_rows = np.arange(n_pad) % rows
-    B = sp.csr_matrix(
-        (
-            np.ones(fill + n_pad),
-            (np.r_[row_of, extra_rows], np.r_[cols, extra_cols]),
-        ),
-        shape=(rows, n + n_pad),
-    )
-    return jl.LP(
-        c=np.r_[np.asarray(lp.c, dtype=np.float64), np.zeros(n_pad)],
-        A_eq=sp.csc_matrix((0, n + n_pad)),
+    usable = np.isfinite(upper) & (upper > 0)
+    # Unbounded columns are flows, like the largest bounded ones.
+    cols = np.where(usable, upper, upper[usable].max(initial=1.0))
+    A = A @ sp.diags(cols)
+    largest = abs(A).max(axis=1).toarray().ravel()
+    rows = 1.0 / np.where(largest > 0, largest, 1.0)
+    cost = cols * np.asarray(lp.c, dtype=np.float64)
+    size = np.abs(cost).max(initial=0.0) or 1.0
+    scaled = jl.LP(
+        c=cost / size,
+        A_eq=sp.csc_matrix((0, len(cols))),
         b_eq=np.zeros(0),
-        A_ineq=sp.vstack([sp.hstack([A, sp.csr_matrix((m, n_pad))]), B]).tocsc(),
-        b_ineq=np.r_[np.asarray(lp.b_ineq, dtype=np.float64), rhs],
-        lower_bounds=np.r_[np.asarray(lp.lower_bounds, dtype=np.float64), np.zeros(n_pad)],
-        upper_bounds=np.r_[upper, np.zeros(n_pad)],
+        A_ineq=(sp.diags(rows) @ A).tocsc(),
+        b_ineq=rows * np.asarray(lp.b_ineq, dtype=np.float64),
+        lower_bounds=np.asarray(lp.lower_bounds, dtype=np.float64) / cols,
+        upper_bounds=upper / cols,
     )
+    return scaled, cols, size * rows
 
 
-def solve_lp(lp, initial=None, pad=True, crossover=False, **tolerance):
-    """Solve ``lp`` (a ``jl.LP`` with no equality rows) with Jaddle and return
-    its ``SaddleState`` as NumPy arrays.
+def solve_lp(lp, crossover=False, **options):
+    """Solve ``lp`` (a ``jl.LP`` with no equality rows) and return its
+    ``SaddleState`` as NumPy arrays. Jaddle and HiGHS race on ``scale_lp(lp)``
+    (``jl.solve_concurrent``) and the first converged solution is used.
+    ``options`` go to Jaddle, but ``max_seconds`` bounds both. Raises
+    ``RuntimeError`` if neither converges.
 
-    ``initial``: a warm start (``SaddleState`` for ``lp``'s columns and
-    rows; ``dual_eq`` may be empty). ``pad``: solve ``pad_lp(lp)``, so that a
-    sequence of growing LPs reuses Jaddle's compiled solver. ``crossover``:
-    take the solution to a vertex with HiGHS (on ``lp`` itself, never the
-    padding), for an exact solution and duals."""
-    m, n = lp.A_ineq.shape
-    solved = pad_lp(lp) if pad else lp
-    if initial is not None:
-        rows, cols = solved.A_ineq.shape
-        primal = np.zeros(cols)
-        primal[:n] = np.asarray(initial.primal)[:n]
-        dual = np.zeros(rows)
-        dual[:m] = np.asarray(initial.dual_ineq)[:m]
-        initial = SaddleState(primal=primal, dual_ineq=dual, dual_eq=np.zeros(0))
-    result = jl.solve(solved, initial_solution=initial, **tolerance)
+    Both presolve, so Jaddle can't be warm-started and doesn't see the LP's
+    own shape. HiGHS always ends at a vertex (without its crossover, its
+    interior point method may stop short of converging). ``crossover``: take
+    Jaddle's solution to a vertex too, for an exact solution and duals."""
+    scaled, cols, rows = scale_lp(lp)
+    result = jl.solve_concurrent(scaled, run_crossover=True, **options)
+    if not result["converged"]:
+        legs = ", ".join(f"{name}: {leg['stop_reason']}" for name, leg in result["legs"].items())
+        raise RuntimeError(f"No solver converged on an LP with {len(cols):,} columns and {len(rows):,} rows ({legs})")
     solution = result["solution"]
-    solution = SaddleState(
-        primal=np.asarray(solution.primal)[:n],
-        dual_ineq=np.asarray(solution.dual_ineq)[:m],
+    # Float64 even when Jaddle works in less.
+    primal = np.asarray(result["highs_solution"]["col_value"], dtype=np.float64)
+    if crossover and result["winner"] == "jaddle":
+        crossed = jl.crossover(scaled, solution)
+        if crossed["converged"]:
+            solution = crossed["solution"]
+            primal = np.asarray(solution.primal, dtype=np.float64)
+    return SaddleState(
+        primal=cols * primal,
+        dual_ineq=rows * np.asarray(solution.dual_ineq, dtype=np.float64)[: len(rows)],
         dual_eq=np.zeros(0),
     )
-    if crossover:
-        crossed = jl.crossover(lp, solution)
-        if crossed["converged"]:
-            s = crossed["solution"]
-            solution = SaddleState(
-                primal=np.asarray(s.primal),
-                dual_ineq=np.asarray(s.dual_ineq),
-                dual_eq=np.zeros(0),
-            )
-    return solution
-
-
-def master_warm_start(part, previous):
-    """A warm start for the master on partition ``part`` from the previous
-    master's ``previous`` (``part``, group values ``lam``, extra column
-    values, ``dual``: the resource rows' duals). ``part`` refines the
-    previous partition, so each new group takes its parent group's value,
-    the resource rows keep their duals, and the group-precedence rows (which
-    change) start at 0. Returns ``(primal, resource_duals)``."""
-    num_groups = part.max() + 1
-    parent = np.empty(num_groups, dtype=np.int64)
-    parent[part] = previous["part"]
-    primal = previous["lam"][parent]
-    if previous.get("extra") is not None:
-        primal = np.r_[primal, previous["extra"]]
-    return primal, previous["dual"]
 
 
 def relabel(labels):
@@ -1267,19 +1189,10 @@ def _precedence_rows(arcs, n):
     )
 
 
-def solve_master(lp, part, crossover=False, previous=None, pad=True, **tolerance):
+def solve_master(lp, part, crossover=False, **tolerance):
     """The BZ master: ``x = lam[part]``, one variable per group. Returns the
-    solution in the LP's variables, the capacity-row duals, the number of
-    groups and the state for warm-starting the next master.
-
-    With ``crossover``, Jaddle's first-order solution is taken to a vertex by
-    HiGHS (``jl.crossover``), which makes the solution and its duals exact.
-    The master is small, so this is cheap.
-
-    ``previous``: the state the last call returned, to warm-start from (see
-    ``master_warm_start``); ``part`` must refine its partition. ``pad``:
-    pad the master so successive masters reuse Jaddle's compiled solver (see
-    ``pad_lp``)."""
+    solution in the LP's variables, the capacity-row duals and the number of
+    groups. ``crossover``: see ``solve_lp``."""
     num_groups = int(part.max()) + 1
     group_arc_list = group_arcs(lp.arcs, part, num_groups)
     m = len(group_arc_list)
@@ -1294,15 +1207,9 @@ def solve_master(lp, part, crossover=False, previous=None, pad=True, **tolerance
         lower_bounds=np.zeros(num_groups),
         upper_bounds=np.ones(num_groups),
     )
-    initial = None
-    if previous is not None:
-        primal, dual = master_warm_start(part, previous)
-        initial = SaddleState(primal=primal, dual_ineq=np.r_[dual, np.zeros(m)], dual_eq=None)
-    solution = solve_lp(master, initial=initial, pad=pad, crossover=crossover, **tolerance)
-    lam = solution.primal
+    solution = solve_lp(master, crossover=crossover, **tolerance)
     dual = solution.dual_ineq[: len(lp.d)]
-    state = dict(part=part, lam=lam, dual=dual)
-    return lam[part], np.maximum(dual, 0.0), num_groups, state
+    return solution.primal[part], np.maximum(dual, 0.0), num_groups
 
 
 def refine(part, y):
@@ -1319,8 +1226,6 @@ def run_bz(
     max_iterations=60,
     crossover=False,
     exact_pricing=True,
-    pad_master=True,
-    warm_start_master=True,
     log=print,
 ):
     """Run BZ from the starting partition ``part``. Each iteration prices with
@@ -1338,20 +1243,13 @@ def run_bz(
     partition. Exact pricing iterations are marked with ``*`` after the
     pricing time. ``exact_pricing=False`` never calls ``exact``: BZ then
     stops when the gap from the approximate bounds is small enough, or when
-    the approximate ``y`` adds nothing to the partition.
-
-    ``pad_master`` pads each master to a few fixed sizes so that Jaddle
-    compiles its solver a few times per run rather than every iteration
-    (``pad_lp``); ``warm_start_master`` starts each master from the last
-    one's solution (``master_warm_start``)."""
+    the approximate ``y`` adds nothing to the partition."""
     exact = getattr(pricing, "exact", None) if exact_pricing else None
     log(
         f"{'iter':>4} {'lower':>15} {'upper':>15} {'gap':>9} {'groups':>7} {'pricing':>8} {'master':>8}"
     )
     start = perf_counter()
-    x, mu, num_groups, state = solve_master(
-        lp, part, crossover=crossover, pad=pad_master, **master_tolerance
-    )
+    x, mu, num_groups = solve_master(lp, part, crossover=crossover, **master_tolerance)
     lower, upper = lp.cost @ x, np.inf
     history = [dict(lower=lower, upper=np.nan, groups=num_groups)]
     log(
@@ -1387,14 +1285,7 @@ def run_bz(
             break
         part = new_part
         start = perf_counter()
-        x_new, mu, num_groups, state = solve_master(
-            lp,
-            part,
-            crossover=crossover,
-            previous=state if warm_start_master else None,
-            pad=pad_master,
-            **master_tolerance,
-        )
+        x_new, mu, num_groups = solve_master(lp, part, crossover=crossover, **master_tolerance)
         master_time = perf_counter() - start
         if lp.cost @ x_new > lower:
             x, lower = x_new, lp.cost @ x_new

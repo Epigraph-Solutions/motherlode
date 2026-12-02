@@ -29,7 +29,7 @@ Run it as a script for a demo on MineLib's newman1 PCPSP with a synthetic
 low-grade stockpile:
 
     python -m motherlode.bz_stockpiles [name] [data directory] [--capacity 0 2e6 inf] [--mill-scale 0.6] [--crude]
-                             [--max-flow auto|ortools|gpu] [--master-buckets 1]
+                             [--max-flow auto|ortools|gpu]
                              [--no-pit-reduction] [--pricing-memory 0.5]
 
 On newman1 as published the pit is mined out in three periods with mining,
@@ -418,11 +418,10 @@ def build_stockpile_lp(
     )
 
 
-def solve_master(lp, part, crossover=False, previous=None, pad=True, **tolerance):
+def solve_master(lp, part, crossover=False, **tolerance):
     """BZ's master with reclaims: ``z = lam[part]`` and the reclaim variables
     ``u`` as explicit columns. Returns ``z``, ``u``, the duals of ``D z + F u
-    <= d``, the number of groups and the state for warm-starting the next
-    master (``previous``, as in ``bz.solve_master``; ``pad`` too)."""
+    <= d`` and the number of groups."""
     num_groups, nu = int(part.max()) + 1, len(lp.g)
     group_arcs = bz.group_arcs(lp.arcs, part, num_groups)
     m = len(group_arcs)
@@ -442,20 +441,11 @@ def solve_master(lp, part, crossover=False, previous=None, pad=True, **tolerance
         lower_bounds=np.zeros(num_groups + nu),
         upper_bounds=np.r_[np.ones(num_groups), lp.u_upper],
     )
-    initial = None
-    if previous is not None:
-        primal, dual = bz.master_warm_start(part, previous)
-        initial = bz.SaddleState(
-            primal=primal, dual_ineq=np.r_[dual, np.zeros(m)], dual_eq=None
-        )
-    solution = bz.solve_lp(
-        master, initial=initial, pad=pad, crossover=crossover, **tolerance
-    )
+    solution = bz.solve_lp(master, crossover=crossover, **tolerance)
     primal = solution.primal
     lam, u = primal[:num_groups], np.clip(primal[num_groups:], 0.0, lp.u_upper)
     dual = solution.dual_ineq[: len(lp.d)]
-    state = dict(part=part, lam=lam, extra=u, dual=dual)
-    return lam[part], u, np.maximum(dual, 0.0), num_groups, state
+    return lam[part], u, np.maximum(dual, 0.0), num_groups
 
 
 def reclaim_bound(lp, mu):
@@ -472,8 +462,6 @@ def run_bz(
     max_iterations=60,
     crossover=False,
     exact_pricing=True,
-    pad_master=True,
-    warm_start_master=True,
     log=print,
 ):
     """``bz.run_bz`` for a ``StockpileLP``: the same loop, but the master also
@@ -487,9 +475,7 @@ def run_bz(
         f"{'iter':>4} {'lower':>15} {'upper':>15} {'gap':>9} {'groups':>7} {'pricing':>8} {'master':>8}"
     )
     start = perf_counter()
-    z, u, mu, num_groups, state = solve_master(
-        lp, part, crossover=crossover, pad=pad_master, **master_tolerance
-    )
+    z, u, mu, num_groups = solve_master(lp, part, crossover=crossover, **master_tolerance)
     lower, upper = lp.objective(z, u), np.inf
     history = [dict(lower=lower, upper=np.nan, groups=num_groups)]
     priced = []
@@ -528,14 +514,7 @@ def run_bz(
             break
         part = new_part
         start = perf_counter()
-        z_new, u_new, mu, num_groups, state = solve_master(
-            lp,
-            part,
-            crossover=crossover,
-            previous=state if warm_start_master else None,
-            pad=pad_master,
-            **master_tolerance,
-        )
+        z_new, u_new, mu, num_groups = solve_master(lp, part, crossover=crossover, **master_tolerance)
         master_time = perf_counter() - start
         if lp.objective(z_new, u_new) > lower:
             z, u, lower = z_new, u_new, lp.objective(z_new, u_new)
@@ -862,13 +841,6 @@ if __name__ == "__main__":
         "push-relabel (closure_gpu.cu, compiled with nvcc on first use), or the GPU if it can be used (auto)",
     )
     parser.add_argument(
-        "--master-buckets",
-        type=float,
-        default=1.0,
-        help="padded master sizes per doubling, so Jaddle reuses its compiled solver "
-        "(1: 256, 512, 1024, ...; 2: finer; 0.5: x4 steps; 0: no padding)",
-    )
-    parser.add_argument(
         "--crude",
         action="store_true",
         help="quick, rough solve: float32, loose tolerances, no crossover, fast pricing only",
@@ -888,7 +860,6 @@ if __name__ == "__main__":
         "(lower: less memory, slower pricing)",
     )
     args = parser.parse_args()
-    pad_master = bz.set_master_buckets(args.master_buckets)
     data = args.data or str(paths.minelib_data() / args.name)
 
     # The precision must be set before JAX computes anything.
@@ -1096,7 +1067,6 @@ if __name__ == "__main__":
             gap_tolerance=GAP_TOLERANCE,
             crossover=ACCURATE,
             exact_pricing=ACCURATE,
-            pad_master=pad_master,
         )
         z, u, value = result["z"], result["u"], result["lower"]
         print(

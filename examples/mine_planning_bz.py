@@ -70,7 +70,7 @@ import jaddle.jaddle_linear as jl
 from jaddle.jaddle_basic_types import SaddleState
 import json
 
-from motherlode import paths
+from motherlode import bz, paths
 
 OUT_DIR = paths.outputs("synthetic")  # plots and viewer pages
 
@@ -441,9 +441,9 @@ def solve_master(part):
         lower_bounds=np.zeros(num_groups),
         upper_bounds=np.ones(num_groups),
     )
-    result = jl.solve(master, **MASTER_TOLERANCE)
-    lam = np.asarray(result["solution"].primal)
-    mu = np.maximum(np.asarray(result["solution"].dual_ineq[: len(d)]), 0.0)
+    solution = bz.solve_lp(master, **MASTER_TOLERANCE)
+    lam = solution.primal
+    mu = np.maximum(solution.dual_ineq[: len(d)], 0.0)
     return lam[part], mu, num_groups, m
 
 
@@ -541,11 +541,11 @@ if SOLVE_FULL_LP_WITH_HIGHS:
 
 if SOLVE_FULL_LP_WITH_JADDLE:
     start = perf_counter()
-    result = jl.solve(full_lp(), max_seconds=FULL_LP_SECONDS, **MASTER_TOLERANCE)
-    print(
-        f"Jaddle full LP: {cost @ np.asarray(result['solution'].primal):,.1f} "
-        f"in {perf_counter() - start:.1f}s ({result['stop_reason']})"
-    )
+    try:
+        value = cost @ bz.solve_lp(full_lp(), max_seconds=FULL_LP_SECONDS, **MASTER_TOLERANCE).primal
+        print(f"Raced full LP: {value:,.1f} in {perf_counter() - start:.1f}s")
+    except RuntimeError as error:
+        print(f"Raced full LP: {error} ({perf_counter() - start:.1f}s)")
 
 # %% [markdown]
 # ## The Schedule

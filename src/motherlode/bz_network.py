@@ -1092,11 +1092,9 @@ if __name__ == "__main__":
                         help="most build patterns solved (the search usually stops sooner)")
     parser.add_argument("--highs", choices=["auto", "always", "never"], default="auto")
     parser.add_argument("--max-flow", choices=bz.MAX_FLOWS, default="auto")
-    parser.add_argument("--master-buckets", type=float, default=1.0)
     parser.add_argument("--crude", action="store_true")
     parser.add_argument("--pricing-memory", type=float, default=0.5)
     args = parser.parse_args()
-    pad_master = bz.set_master_buckets(args.master_buckets)
     data = args.data or str(paths.minelib_data() / args.name)
 
     jo.configure_jax("float32" if args.crude else "float64")
@@ -1191,8 +1189,7 @@ if __name__ == "__main__":
         print(f"{label}: {lp.n} block variables, {len(lp.g)} flow/build variables, {len(lp.d)} rows")
         start = perf_counter()
         result = bzs.run_bz(lp, start_part if part is None else part, pricing, MASTER_TOLERANCE,
-                            gap_tolerance=GAP_TOLERANCE, crossover=False, exact_pricing=ACCURATE,
-                            pad_master=pad_master)
+                            gap_tolerance=GAP_TOLERANCE, crossover=False, exact_pricing=ACCURATE)
         print(f"BZ: {result['lower']:,.0f} (bound {result['upper']:,.0f}) in {perf_counter() - start:.1f}s, "
               f"max violation {lp.violation(result['z'], result['u']):.1e}")
         if args.highs == "always" or (args.highs == "auto" and lp.n <= 20_000):

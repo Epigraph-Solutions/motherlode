@@ -22,19 +22,13 @@
 #
 #     python examples/minelib_bz.py [name] [data directory] [--problem cpit|pcpsp] [--crude]
 #                          [--pricing periods|jaddle|ortools|gpu]
-#                          [--max-flow auto|ortools|gpu] [--master-buckets 1]
+#                          [--max-flow auto|ortools|gpu]
 #
 # `--pricing` picks the pricing solver and `--max-flow` the exact max flow
 # behind the default "periods" pricing and the ultimate pit: OR-Tools'
 # push-relabel or GPU push-relabel (`closure_gpu.cu`, compiled with nvcc on
 # first use), or the GPU if it can be used (`auto`, the default). See
 # "Pricing solver" below.
-#
-# `--master-buckets` sets how finely BZ's master LP is padded so that Jaddle
-# can reuse its compiled solver between iterations: the number of padded
-# sizes per doubling of the master (default 1: 256, 512, 1024, ...; 2 adds a
-# size in between; 0.5 steps by x4; 0 turns padding off). More buckets mean
-# less padding but more compiles. See `bz.pad_lp`.
 #
 # `--crude` trades accuracy for speed: Jaddle in float16, looser master and
 # BZ gap tolerances, no crossover of the master solutions, and only the fast
@@ -90,7 +84,6 @@ PROBLEM = take_option("--problem", PROBLEM)
 assert PROBLEM in ("cpit", "pcpsp"), PROBLEM
 PRICING_OPTION = take_option("--pricing", None)
 MAX_FLOW_OPTION = take_option("--max-flow", None)
-PAD_MASTER = bz.set_master_buckets(float(take_option("--master-buckets", "1")))
 NAME = argv[0] if len(argv) > 0 else "newman1"
 DATA = argv[1] if len(argv) > 1 else str(paths.minelib_data() / NAME)
 OUT_DIR = paths.outputs(NAME)  # plots and viewer pages for this mine
@@ -363,7 +356,6 @@ result = bz.run_bz(
     gap_tolerance=GAP_TOLERANCE,
     exact_pricing=EXACT_PRICING,
     crossover=MASTER_CROSSOVER,
-    pad_master=PAD_MASTER,
 )
 x, value = result["x"], result["lower"]
 print(f"BZ finished in {perf_counter() - start:.1f}s with value {value:,.0f}")
