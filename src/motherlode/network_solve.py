@@ -59,15 +59,28 @@ def plain(x):
 
 def schematic_data(problem, lp, z, u, upper, spent_by_period, builds, prices=None):
     """Everything the studio draws, by the problem's ids: a list of one
-    number per period for each destination, output, process, ..."""
+    number per period for each destination, output, process, ... Routes and
+    copies (see ``network_contents.py``) are added up."""
     T, net = lp.num_periods, lp.network
     ids = {k: list(v) for k, v in problem.index.items()}
     sent = lp.sent(z)  # (T, E, nB)
     x = lp.flows(u)
     made, used, held = lp.material_balance(z, u)
+    path_of, process_of, material_of = problem.path_of, problem.process_of, problem.material_of
+
+    def grouped(rows, owner, count):
+        out = np.zeros((count, T))
+        np.add.at(out, owner, rows)
+        return out
+
+    M = len(ids["materials"])
+    weight = np.where(made.sum(axis=1) > 1e-9, made.sum(axis=1), 1e-9)
+    if prices is not None:
+        total = np.bincount(material_of, weight, M)
+        prices = np.bincount(material_of, weight * prices, M) / np.where(total > 0, total, 1.0)
     by_id = lambda kind, rows: dict(zip(ids[kind], clean(rows))) if len(ids[kind]) else {}  # noqa: E731
     E, P, R = lp.num_destinations, len(net.processes), len(upper)
-    tonnes = np.array([sent[:, e, :] @ problem.tonnes for e in range(E)])
+    tonnes = grouped(np.array([sent[:, e, :] @ problem.tonnes for e in range(E)]), path_of, len(ids["destinations"]))
     use = np.zeros((R, T))
     for r in range(R):
         for e in range(E):
@@ -75,21 +88,38 @@ def schematic_data(problem, lp, z, u, upper, spent_by_period, builds, prices=Non
         for p, proc in enumerate(net.processes):
             if proc.use is not None:
                 use[r] += proc.use[r] * x[p]
-    earned = {"pit": sum(sent[:, e, :] @ problem.profit[:, e] for e in range(E))}
+    earned = {"pit": sum(sent[:, e, :] @ problem.path_profit[:, path_of[e]] for e in range(E))}
     processes_earn = sum((proc.value * x[p] for p, proc in enumerate(net.processes)), np.zeros(T))
+    # What contents earn after the pit is in the routes' profits.
+    processes_earn = processes_earn + sum(sent[:, e, :] @ (problem.profit[:, e] - problem.path_profit[:, path_of[e]]) for e in range(E))
     earned["network"] = processes_earn
     sinks = {sid: np.zeros(T) for sid in ids["sinks"]}
     for sid, p, rate, _ in problem.sinks:
         sinks[sid] = sinks[sid] + rate * x[p]
     feed_tonnes, feed_grade = lp.feed(z, u)
+    path_sent = lambda o: sum(sent[:, e, :] @ o.tonnes for e in np.flatnonzero(path_of == o.destination))  # noqa: E731
+
+    def contents(sources):
+        """Contents per period, ``{id of a material or sink: {content id: [...]}}``."""
+        out = {}
+        for (key, j), parts in sources.items():
+            series = sum(sent[:, e, :] @ a if e is not None else float(a[0]) * x[p] for e, p, a in parts)
+            out.setdefault(ids["materials"][key] if isinstance(key, int) else key, {})[ids["contents"][j]] = clean(series)[0]
+        return out
+
     value = problem.discount * (earned["pit"] + processes_earn) - spent_by_period
     return dict(
         value=float(value.sum()),
         mined=clean(tonnes.sum(axis=0))[0],
         destinations=by_id("destinations", tonnes),
-        outputs=by_id("outputs", np.array([sent[:, o.destination, :] @ o.tonnes for o in net.outputs]).reshape(-1, T)),
-        processes=by_id("processes", x),
-        made=by_id("materials", made), used=by_id("materials", used), held=by_id("materials", held),
+        outputs=by_id("outputs", np.array([path_sent(o) for o in problem.outputs]).reshape(-1, T)),
+        processes=by_id("processes", grouped(x, process_of, len(ids["processes"]))),
+        made=by_id("materials", grouped(made, material_of, M)), used=by_id("materials", grouped(used, material_of, M)),
+        held=by_id("materials", grouped(held, material_of, M)),
+        contents=dict(materials=contents(problem.routes.made), sinks=contents(problem.routes.sinks),
+                      piles={ids["materials"][m]: {ids["contents"][j]: float(v) for j, v in enumerate(row)}
+                             for m, row in problem.routes.piles.items() if net.materials[list(material_of).index(m)].capacity > 0})
+        if problem.routes is not None else {},
         sinks={k: clean(v)[0] for k, v in sinks.items()},
         resources=by_id("resources", use[1:]), limits=by_id("resources", upper[1:]),
         blends=[dict(name=b.name, tonnes=clean(feed_tonnes[w])[0], grade=clean(feed_grade[w])[0],
@@ -98,7 +128,8 @@ def schematic_data(problem, lp, z, u, upper, spent_by_period, builds, prices=Non
         builds=by_id("investments", builds),
         discounted_value=clean(value)[0],
         pit_value=clean(earned["pit"])[0], network_value=clean(processes_earn)[0], capital=clean(spent_by_period)[0],
-        prices={mid: round(float(v), 4) for mid, v in zip(ids["materials"], prices)} if prices is not None else {},
+        prices={mid: round(float(v), 4) for m, (mid, v) in enumerate(zip(ids["materials"], prices))
+                if problem.routes is None or not problem.routes.followed[m]} if prices is not None else {},
     )
 
 
@@ -168,8 +199,8 @@ def solve(path, out=None):
     nB, E = profit.shape
     T = len(discount)
     names = problem.names
-    print(f"{spec.get('name') or pit.name}: {nB:,} blocks, {T} periods, {E} paths, "
-          f"{len(network.materials)} materials, {len(network.processes)} transportation steps")
+    print(f"{spec.get('name') or pit.name}: {nB:,} blocks, {T} periods, {E} {'paths' if problem.routes is None else 'routes'}, "
+          f"{len(network.materials)} materials, {len(network.processes)} processing and transportation steps")
 
     # Partition seeds: nested pits on each block's best value through the
     # network at guessed prices, as bz_network's demo.
@@ -241,6 +272,10 @@ def solve(path, out=None):
         page = bzn.viewer_data(lp_w, z_w, u_w, pit.blocks, profit, uses, upper_w, discount, grade, grade_label,
                                title=title, names=names, feed_resources=problem.feed_resources, prices=prices,
                                investments=investments)
+        if problem.routes is not None:  # a tonne's price leaves out what its contents are worth
+            for m, shown in zip(problem.material_of, page["network"]["materials"]):
+                if problem.routes.followed[m]:
+                    shown["price"] = None
         if schedule is not None:
             page["dig_time"] = np.round(schedule.dig_time()[page["dug_blocks"]], 6).tolist()
         bzs.write_viewer(out / f"{key}.html", page)

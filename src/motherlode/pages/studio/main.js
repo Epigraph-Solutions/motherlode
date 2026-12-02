@@ -133,7 +133,7 @@ function addPitDialog() {
   ready();
 }
 function newDialog(start) {
-  const kinds = [["demo", "Processing demo", "Two mill options, a concentrate, tailings, a stockpile and an optional plant"], ["plain", "The pit's own problem", "The paths and limits in its model file"], ["blank", "Blank", "Only the pit"]];
+  const kinds = [["demo", "Processing demo", "Two mill options, a concentrate, tailings, a stockpile and an optional plant"], ["options", "Processing options", "Ore with metal in it, treated one of two ways. Needs a pit with a grade"], ["plain", "The pit's own problem", "The paths and limits in its model file"], ["blank", "Blank", "Only the pit"]];
   let name = instances.some((i) => i.name === spec?.pit.instance) ? spec.pit.instance : instances[0]?.name, kind = "demo";
   if (typeof start === "string") { name = start; kind = instances.find((i) => i.name === start)?.model ? "plain" : "blank"; }
   const err = h("div", { class: "err" });

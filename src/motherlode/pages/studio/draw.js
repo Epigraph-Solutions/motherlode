@@ -7,7 +7,7 @@ let world;
 
 // ---------------------------------------------------------------- geometry
 const SIZE = { pit: [204, 138], destinations: [250, 80], processes: [244, 78], sinks: [112, 84], pill: [128, 90], heap: [130, 98] };
-const HEADS = [["PIT", 122], ["PATHS", 485], ["MATERIALS", 853], ["TRANSPORTATION", 1182], ["SINKS", 1416]];
+const HEADS = [["PIT", 122], ["PATHS", 485], ["MATERIALS", 853], ["PROCESSING, TRANSPORTATION", 1182], ["SINKS", 1416]];
 
 function nodeOf(kind, id) {
   const item = kind === "pit" ? spec.pit : find(kind, id);
@@ -151,15 +151,26 @@ function tidy(p) {
     for (const o of order) { o.i.x = x; o.i.y = Math.round(Math.max(floor, o.y - over / 2)); floor = o.i.y + gap; }
   };
   const at = (kind, id) => p[kind].find((i) => i.id === id);
-  stack(p.materials, (m) => mean([
-    ...p.outputs.filter((o) => o.material === m.id).map((o) => middle(at("destinations", o.destination))),
-    ...beside.filter((x) => m.id in x.outputs).map(middle)]), 205, 100, 790);
-  stack(p.processes.filter((x) => !beside.includes(x)), (x) => {
-    // Near its input, leaning towards what it makes.
-    const makes = Object.keys(x.outputs).map((m) => middle(at("materials", m))), from = middle(at("materials", x.input));
-    return makes.length ? from * 0.7 + mean(makes) * 0.3 : from;
-  }, 145, 78, 1060);
-  stack(p.sinks, (k) => mean(p.processes.filter((x) => k.id in x.sinks).map(middle)), 130, 84, 1360);
+  // What processing makes goes in a column further on.
+  const level = {}, makers = (m) => p.processes.filter((x) => x.role === "processing" && m.id in x.outputs && !beside.includes(x));
+  for (const m of p.materials) level[m.id] = 0;
+  for (const _ of p.materials) for (const m of p.materials) {
+    const from = p.outputs.some((o) => o.material === m.id) ? [] : makers(m).map((x) => level[x.input] ?? 0);
+    level[m.id] = Math.min(p.materials.length, from.length ? 1 + Math.max(...from) : 0);
+  }
+  const deep = Math.max(0, ...Object.values(level));
+  for (let n = 0; n <= deep; n++) {
+    const here = p.processes.filter((x) => !beside.includes(x) && (level[x.input] ?? 0) === n);
+    stack(p.materials.filter((m) => level[m.id] === n), (m) => mean([
+      ...p.outputs.filter((o) => o.material === m.id).map((o) => middle(at("destinations", o.destination))),
+      ...beside.filter((x) => m.id in x.outputs).map(middle), ...(n ? makers(m).map(middle) : [])]), 205, 100, 790 + 840 * n);
+    stack(here, (x) => {
+      // Near its input, leaning towards what it makes.
+      const makes = Object.keys(x.outputs).filter((m) => level[m] <= n).map((m) => middle(at("materials", m))), from = middle(at("materials", x.input));
+      return makes.length ? from * 0.7 + mean(makes) * 0.3 : from;
+    }, 145, 78, 1060 + 840 * n);
+  }
+  stack(p.sinks, (k) => mean(p.processes.filter((x) => k.id in x.sinks).map(middle)), 130, 84, 1360 + 840 * deep);
   p.pit.x = 20;
   p.pit.y = Math.max(60, 60 + height / 2 - 110);
 }
@@ -175,6 +186,16 @@ function rateOf(p, to, id) {
   const v = p[to][id], key = `processes/${p.id}/${to}:${id}`;
   return typeof v === "number" ? v : blank(v) ? 1 : result?.data.result?.numbers?.[key] ?? check.numbers[key] ?? 0;
 }
+// Grades of what is in a material or sink, e.g. "Fe 55%", in the period shown.
+function gradesOf(kind, id, tonnes, unit) {
+  const held = shown()?.contents?.[kind]?.[id] || {};
+  return spec.contents.filter((c) => held[c.id] && now(tonnes) > 1e-3).map((c) => `${c.name} ${gradeText(now(held[c.id]) / now(tonnes), c, unit)}`).join(" · ");
+}
+const gradeText = (g, c, unit) => (c.unit && c.unit === unit ? `${fmt(g * 100, 3)}%` : `${fmt(g, 3)} ${c.unit || "units"}/${unit || "unit"}`);
+// The share of each content a step keeps, as typed, e.g. " · 50% Fe".
+function keptText(p, id) {
+  return spec.contents.map((c) => [c, p.rates[id]?.[c.id]?.[c.id]]).filter(([c, v]) => typeof v === "number" && Object.keys(p.rates[id][c.id]).length === 1).map(([c, v]) => ` · ${fmt(v * 100, 3)}% ${c.name}`).join("");
+}
 function flowOf(e) {
   const r = shown();
   if (!r) return null;
@@ -182,6 +203,7 @@ function flowOf(e) {
   if (e.type === "yield") return r.outputs[e.item.id];
   const x = r.processes[e.item.id];
   if (e.type === "feed" || !x) return x;
+  if (e.type === "make" && Object.keys(e.item.rates[e.b.id]?.[""] || {}).length) return null;  // its tonnes depend on contents
   const rate = rateOf(e.item, e.type === "make" ? "outputs" : "sinks", e.b.id);
   return x.map((v) => v * rate);
 }
@@ -229,7 +251,8 @@ function draw() {
     top[u] = Math.max(top[u] || 0, result.period ? Math.max(...f) : e.now);
   }
   world = s("g", {},
-    HEADS.map(([a, x]) => label(x, 0, a, "head")),
+    // The headings only fit a drawing with one column of materials.
+    !spec.materials.some((m) => m.x > 1000) && HEADS.map(([a, x]) => label(x, 0, a, "head")),
     boxes().filter((b) => !b.stray).map(drawBox),
     list.map((e) => drawEdge(e, top[flowUnit(e)] || 1, lit)),
     list.filter((e) => e.first).map((e) => s("circle", { cx: e.dot.x, cy: e.dot.y, r: 6, fill: "var(--dest-line)", "pointer-events": "none", opacity: lit ? 0.28 : null })),
@@ -256,7 +279,7 @@ function edgeLabel(e, lit, placed) {
   const per = () => find("materials", e.item.input)?.unit || "t";
   if (e.now != null) str = Math.abs(e.now) < 1e-3 ? "" : amount(e.now, flowUnit(e));
   else if (e.type === "yield") str = `${e.b.item.name} = ${cut(pretty(e.item.yield), 16)}`;
-  else if (e.type === "make") { const x = valueOf("processes", e.item.id, "outputs:" + e.b.id, e.item.outputs[e.b.id]); str = `${e.b.item.name} = ${x == null ? "?" : fmt(x, 2)} / ${per()}`; }
+  else if (e.type === "make") { const x = valueOf("processes", e.item.id, "outputs:" + e.b.id, e.item.outputs[e.b.id]); str = `${e.b.item.name} = ${Object.keys(e.item.rates[e.b.id]?.[""] || {}).length ? "by content" : `${x == null ? "?" : fmt(x, 2)} / ${per()}`}${keptText(e.item, e.b.id)}`; }
   else if (e.type === "sell") { const x = valueOf("processes", e.item.id, "sinks:" + e.b.id, e.item.sinks[e.b.id]); if (x != null && x !== 1) str = `${fmt(x, 3)} / ${per()}`; }
   // No room beside the sinks, which show their own amounts.
   if (!str || (e.type === "sell" && e.flat && e.b.x - e.a.x - e.a.w < 120)) return null;
@@ -314,7 +337,7 @@ function drawNode(n, lit) {
   const capital = capitalOf(kind, item || spec.pit), opt = capital.length > 0;
   const cls = ["node", kind, sel?.kind === kind && (kind === "pit" || sel.id === id) && "sel", opt && "opt", opt && builtShare(capital) > 0.999 && "built", lit && !lit.has(kind + "/" + id) && "dim"];
   const g = s("g", {
-    class: cls.filter(Boolean).join(" "), tabindex: 0, role: "button", "aria-label": `${KIND[kind]} ${item.name || ""}`, "data-kind": kind, "data-id": id ?? "pit",
+    class: cls.filter(Boolean).join(" "), tabindex: 0, role: "button", "aria-label": `${kindName(kind, item)} ${item.name || ""}`, "data-kind": kind, "data-id": id ?? "pit",
     onpointerdown: (e) => startDrag(e, [n], kind === "pit" ? { kind } : { kind, id }),
     onkeydown: (e) => {
       const d = { ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, -10], ArrowDown: [0, 10] }[e.key];
@@ -349,11 +372,12 @@ function drawNode(n, lit) {
       }
       g.append(label(cx, y + tall * 0.8, cut(item.name, 9), "t", "middle"));
       const room = capacity === Infinity ? "stockpile, unlimited" : capacity == null ? "stockpile" : `stockpile ≤ ${amount(capacity, item.unit)}`;
-      lines([item.note, r ? `${amount(now(r.held[id], true), item.unit)} held${result.period ? "" : " at the end"}` : room, worth], y + tall + 25, 20, 30);
+      lines([item.note, r ? `${amount(now(r.held[id], true), item.unit)} held${result.period ? "" : " at the end"}` : room, worth, r && gradesOf("materials", id, r.made[id], item.unit)], y + tall + 25, 20, 30);
     } else {
       g.append(label(cx, y + (blank(item.note) ? 51 : 40), cut(item.name, 12), "t", "middle"));
       if (!blank(item.note)) g.append(label(cx, y + 65, cut(item.note, 13), "m", "middle"));
       lines(r ? [worth, `${amount(now(r.made[id]), item.unit)} made`] : ["not storable"], y - (worth ? 36 : 16), 20, 30);
+      if (r) lines([gradesOf("materials", id, r.made[id], item.unit)], y + tall + 21, 20, 34);
     }
   } else {
     const feeder = spec.processes.find((p) => id in p.sinks), unit = (feeder && find("materials", feeder.input)?.unit) || "t";
@@ -361,6 +385,8 @@ function drawNode(n, lit) {
     const sub = r ? amount(now(r.sinks[id]), unit) : price ? `${fmt(price)}/${unit}` : "";
     g.append(label(cx, y + (sub ? 37 : 48), cut(item.name, 11), "t", "middle"));
     if (sub) g.append(label(cx, y + 62, cut(sub, 12), "m", "middle"));
+    const pays = r ? gradesOf("sinks", id, r.sinks[id], unit) : spec.contents.map((c) => [c, valueOf("sinks", id, "pays:" + c.id, item.pays[c.id])]).filter(([, v]) => v).map(([c, v]) => `${fmt(v)}/${c.unit || "unit"} ${c.name}`).join(" · ");
+    if (pays) g.append(label(cx, y + tall + 21, cut(pays, 22), "m", "middle"));
   }
   let k = 0;
   for (const b of spec.blends) if (blendUsers(b).has(kind + "/" + id)) {
@@ -487,21 +513,21 @@ function refuse(a, b) {  // why two kinds of node can't be joined, or null
   const ok = { pit: ["destinations"], destinations: ["materials"], materials: ["processes", "sinks"], processes: ["materials", "sinks"] };
   if (ok[a]?.includes(b)) return null;
   if (a === "destinations") return "Blocks sent down a path make a material first. Connect it to a material.";
-  if (a === "materials") return "A material goes into a transportation step, or straight to a sink.";
-  if (a === "processes") return "A transportation step makes a material or sends to a sink.";
+  if (a === "materials") return "A material goes into processing or transportation, or straight to a sink.";
+  if (a === "processes") return "Processing and transportation make a material or send to a sink.";
   return "Those two can't be joined.";
 }
 function connect(n, kind, id) {
   const no = refuse(n.kind, kind);
   if (no) return toast(no);
   if (n.kind === "pit") return toast("The pit can already send blocks down every path.");
-  if (n.kind === "materials" && kind === "processes" && n.id in find(kind, id).outputs) return toast("That transportation step already makes this material.");
-  if (n.kind === "processes" && n.item.input === id) return toast("That material is already this transportation step's input.");
+  if (n.kind === "materials" && kind === "processes" && n.id in find(kind, id).outputs) return toast("That step already makes this material.");
+  if (n.kind === "processes" && n.item.input === id) return toast("That material is already this step's input.");
   let pick;
   mutate(() => {
     if (n.kind === "destinations") {
       let o = spec.outputs.find((x) => x.destination === n.id && x.material === id);
-      if (!o) spec.outputs.push(o = { id: newId("y"), destination: n.id, material: id, yield: blockTonnes() });
+      if (!o) spec.outputs.push(o = { id: newId("y"), destination: n.id, material: id, yield: blockTonnes(), carries: {} });
       pick = { kind: "outputs", id: o.id };
     } else if (n.kind === "materials" && kind === "processes") {
       find(kind, id).input = n.id;
@@ -528,17 +554,34 @@ function addDestination(x, y) {
   return d;
 }
 function addMaterial(x, y, heap) {
-  const m = { id: newId("m"), name: newName("materials", heap ? "Pile" : "M"), unit: "t", note: "", capacity: heap ? "inf" : 0, x: Math.round(x), y: Math.round(y) };
+  const m = { id: newId("m"), name: newName("materials", heap ? "Pile" : "M"), unit: "t", note: "", capacity: heap ? "inf" : 0, contents: {}, x: Math.round(x), y: Math.round(y) };
   spec.materials.push(m);
   return m;
 }
-function addProcess(x, y, name, input) {
-  const p = { id: newId("p"), name: newName("processes", name || "Transportation"), input: input ?? null, outputs: {}, sinks: {}, value: 0, use: {}, limit: null, x: Math.round(x), y: Math.round(y) };
+function addContent(name) {
+  const c = { id: newId("c"), name: newName("contents", name), unit: "t" };
+  spec.contents.push(c);
+  return c;
+}
+// Another way of treating what `p` takes.
+function addOption(p) {
+  let id;
+  mutate(() => {
+    const c = clone(p);
+    id = c.id = newId("p");
+    c.name = newName("processes", `${p.name} option`);
+    c.y = Math.max(...spec.processes.filter((x) => x.input === p.input).map((x) => x.y)) + 130;
+    spec.processes.push(c);
+  });
+  select({ kind: "processes", id });
+}
+function addProcess(x, y, name, input, role) {
+  const p = { id: newId("p"), name: newName("processes", name || "Transportation"), ...(role && { role }), input: input ?? null, outputs: {}, sinks: {}, rates: {}, value: 0, value_per: {}, use: {}, use_per: {}, limit: null, x: Math.round(x), y: Math.round(y) };
   spec.processes.push(p);
   return p;
 }
 function addSink(x, y) {
-  const k = { id: newId("s"), name: newName("sinks", "Sink"), price: 0, x: Math.round(x), y: Math.round(y) };
+  const k = { id: newId("s"), name: newName("sinks", "Sink"), price: 0, pays: {}, x: Math.round(x), y: Math.round(y) };
   spec.sinks.push(k);
   return k;
 }
@@ -563,7 +606,7 @@ function offer(n, cx, cy, x, y) {
   const make = (f) => () => { let pick; mutate(() => { pick = f(); }); select(pick); };
   const into = (heap) => make(() => {
     const m = addMaterial(x, y - 45, heap);
-    if (n.kind === "destinations") spec.outputs.push({ id: newId("y"), destination: n.id, material: m.id, yield: blockTonnes() });
+    if (n.kind === "destinations") spec.outputs.push({ id: newId("y"), destination: n.id, material: m.id, yield: blockTonnes(), carries: {} });
     else n.item.outputs[m.id] = 1;
     return { kind: "materials", id: m.id };
   });
@@ -572,7 +615,8 @@ function offer(n, cx, cy, x, y) {
     pit: [["Path", "where blocks can be sent", make(() => ({ kind: "destinations", id: addDestination(x, y - 40).id }))]],
     destinations: materials,
     materials: [
-      ["Transportation", "moves it or turns it into something else", make(() => ({ kind: "processes", id: addProcess(x, y - 40, null, n.id).id }))],
+      ["Processing", "turns it into something else", make(() => ({ kind: "processes", id: addProcess(x, y - 40, "Processing", n.id, "processing").id }))],
+      ["Transportation", "moves it", make(() => ({ kind: "processes", id: addProcess(x, y - 40, null, n.id).id }))],
       ["Sale or dump", "transportation that ends in a sink", make(() => { const p = addProcess(x, y - 40, `Sell ${n.item.name}`, n.id), k = addSink(x + 300, y - 42); p.sinks[k.id] = 1; return { kind: "sinks", id: k.id }; })],
     ],
     processes: [...materials, ["Sink", "a customer, a port or a dump", make(() => { const k = addSink(x, y - 42); n.item.sinks[k.id] = 1; return { kind: "sinks", id: k.id }; })]],
@@ -603,7 +647,7 @@ function removeItem(target) {
     if (kind === "link") {
       const p = find("processes", target.process);
       if (target.to === "input") p.input = null;
-      else delete p[target.to][id];
+      else { delete p[target.to][id]; if (target.to === "outputs") delete p.rates[id]; }
       return;
     }
     spec[kind] = spec[kind].filter((i) => i.id !== id);
@@ -612,14 +656,30 @@ function removeItem(target) {
       for (const b of spec.blends) b.destinations = b.destinations.filter((d) => d !== id);
     } else if (kind === "materials") {
       spec.outputs = spec.outputs.filter((o) => o.material !== id);
-      for (const p of spec.processes) { delete p.outputs[id]; if (p.input === id) p.input = null; }
+      for (const p of spec.processes) { delete p.outputs[id]; delete p.rates[id]; if (p.input === id) p.input = null; }
     } else if (kind === "processes") for (const b of spec.blends) delete b.processes[id];
     else if (kind === "sinks") {
       for (const p of spec.processes) delete p.sinks[id];
       for (const b of spec.blends) b.sinks = b.sinks.filter((k) => k !== id);
     }
+    else if (kind === "contents") {
+      for (const o of spec.outputs) delete o.carries[id];
+      for (const k of spec.sinks) delete k.pays[id];
+      for (const m of spec.materials) delete m.contents[id];
+      for (const p of spec.processes) {
+        delete p.value_per[id];
+        for (const row of Object.values(p.use_per)) delete row[id];
+        for (const [m, rows] of Object.entries(p.rates)) {
+          delete rows[id];
+          for (const [k, row] of Object.entries(rows)) { delete row[id]; if (!Object.keys(row).length) delete rows[k]; }
+          if (!Object.keys(rows).length) delete p.rates[m];
+        }
+      }
+      for (const b of spec.blends) if (b.content === id) delete b.content;
+    }
     else if (kind === "resources") {
       for (const i of [...spec.destinations, ...spec.processes]) delete i.use[id];
+      for (const p of spec.processes) delete p.use_per[id];
       spec.investments = spec.investments.filter((i) => i.resource !== id);
     }
   });

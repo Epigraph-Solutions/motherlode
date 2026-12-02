@@ -35,6 +35,19 @@ solves them. A problem is a dict:
   for that output id); anything that passes a stockpile, splits with other
   sinks or is changed on the way counts at one grade, ``counts`` ({process id:
   grade}, as for ``processes``; ``"worst"`` if left out).
+- ``contents``: what materials carry besides their tonnes, e.g. Fe (see
+  ``network_contents.py``). Everything about them is optional:
+  ``carries`` of an output ({content: block formula}); ``pays`` of a sink
+  ({content: price per unit}); ``contents`` of a storable material ({content:
+  ``"lowest"``, ``"average"``, ``"highest"`` or a number}: what a tonne taken
+  from it holds, ``"lowest"`` if left out); ``content`` of a blend (a content
+  id: the target is on it per tonne, at ``sinks`` and ``processes``, and
+  ``grade`` isn't used). Of a process: ``value_per`` ({content: value}),
+  ``use_per`` ({resource: {content: use}}) and ``rates`` ({material: {made:
+  {per: rate}}}, where ``made`` and ``per`` are a content or ``""`` for
+  tonnes; tonnes per tonne stay in ``outputs``). A content that ``rates``
+  leaves out keeps the input's grade. ``role`` (``"processing"``) is only a
+  label for the page.
 - ``solve``: solver settings.
 
 Periods in a problem file count from 1. Anything given per period is one
@@ -56,6 +69,7 @@ from pathlib import Path
 import numpy as np
 
 from motherlode import minelib, paths
+from motherlode import network_contents as nc
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
@@ -436,6 +450,14 @@ class Problem:
     # Grade target id -> what its sinks' feed is made of: the outputs whose
     # blocks are followed, and the processes counted at one grade.
     sources: dict = field(default_factory=dict)
+    # With contents, the solver's paths are routes and some of its processes
+    # and materials are copies: whose each one is, and where contents come from.
+    path_of: np.ndarray = None
+    process_of: np.ndarray = None
+    material_of: np.ndarray = None
+    outputs: list = field(default_factory=list)  # the problem's own
+    path_profit: np.ndarray = None  # (blocks, the problem's paths)
+    routes: object = None
 
 
 class Issues(list):
@@ -465,9 +487,9 @@ def blank(value):
     return value is None or (isinstance(value, str) and not value.strip())
 
 
-_LISTS = ("resources", "destinations", "materials", "outputs", "processes", "sinks", "investments", "blends")
+_LISTS = ("resources", "destinations", "materials", "outputs", "processes", "sinks", "investments", "blends", "contents")
 _ONE = dict(resources="resource", destinations="path", materials="material", outputs="yield",
-            processes="transportation", sinks="sink", investments="investment", blends="grade target")
+            processes="transportation", sinks="sink", investments="investment", blends="grade target", contents="content")
 
 
 def check_shape(spec):
@@ -488,8 +510,16 @@ def check_shape(spec):
         if len(set(ids)) != len(ids):
             raise ValueError(f"not a problem file: two {kind} share an id")
         for item in items:
-            for key in ("processes", "yields", "counts") if kind == "blends" else ("use", "outputs", "sinks"):
+            tables = ("processes", "yields", "counts") if kind == "blends" else (
+                "use", "outputs", "sinks", "carries", "pays", "contents", "value_per", "use_per", "rates")
+            for key in tables:
                 if not isinstance(item.get(key) or {}, dict):
+                    raise ValueError(f"not a problem file: {key} of {item['id']} must be a table")
+            for key in ("use_per", "rates"):
+                inner = list((item.get(key) or {}).values())
+                if key == "rates" and all(isinstance(v, dict) for v in inner):
+                    inner += [row for v in inner for row in v.values()]
+                if not all(isinstance(v, dict) for v in inner):
                     raise ValueError(f"not a problem file: {key} of {item['id']} must be a table")
             if kind == "blends":
                 for key in ("destinations", "sinks"):
@@ -522,7 +552,8 @@ class _Compiler:
             return 1
 
     def name(self, kind, item):
-        return f"{_ONE[kind].capitalize()} “{item.get('name') or item['id']}”"
+        one = "processing" if kind == "processes" and item.get("role") == "processing" else _ONE[kind]
+        return f"{one.capitalize()} “{item.get('name') or item['id']}”"
 
     def blocks(self, formula, what, kind, id, key, default=None):
         if blank(formula) and default is not None:
@@ -639,7 +670,7 @@ class _Compiler:
             if capacity < 0:
                 issues.error(f"{self.name('materials', item)}: storage can't be negative", "materials", item["id"], "capacity")
             materials.append(bzn.Material(item.get("name") or item["id"], capacity=max(capacity, 0.0)))
-        outputs, output_ids = [], []
+        outputs, output_ids, carried = [], [], []
         for item in lists["outputs"]:
             e = self.ref("destinations", item.get("destination"), "Yield", "outputs", item["id"], "destination")
             m = self.ref("materials", item.get("material"), "Yield", "outputs", item["id"], "material")
@@ -654,9 +685,10 @@ class _Compiler:
                 issues.warning(f"{what}: 0 for every block", "outputs", item["id"], "yield")
             outputs.append(bzn.Output(e, m, made))
             output_ids.append(item["id"])
+            carried.append(self._carried(item, made, what))
 
         # Processes.
-        processes, sinks = [], []
+        processes, sinks, steps = [], [], []
         for k, item in enumerate(lists["processes"]):
             what, me = self.name("processes", item), ("processes", item["id"])
             m = self.ref("materials", item.get("input"), f"{what} input", *me, "input")
@@ -695,6 +727,7 @@ class _Compiler:
                     issues.error(f"{what}: its {key.split(':')[0]} must be finite", *me, key)
             processes.append(bzn.Process(item.get("name") or item["id"], 0 if m is None else m, outputs=rates,
                                          value=value, use=use if use.any() else None, limit=limit))
+            steps.append(self._step(item, what, rates, materials, R))
 
         # Investments.
         investments = []
@@ -720,24 +753,163 @@ class _Compiler:
             investments.append(bzn.Investment(item.get("name") or item["id"], 1 + r, added, capex, first - 1, last - 1))
 
         network = bzn.Network(materials, outputs, processes, investments)
-        self._blends(network, bzn, sinks, output_ids)
+        targets = self._blends(network, bzn, sinks, output_ids, steps)
         self._flow_warnings(network, upper)
         self._open_early(uses, upper, tonnes, investments)
-        self._minimums(lower, uses, processes)
+        names = [d.get("name") or d["id"] for d in lists["destinations"]]
+        routes, path_profit, own_outputs = None, profit, network.outputs
+        if lists["contents"] and E and not issues.errors:
+            routes = self._routes(network, profit, uses, lower, upper, names, carried, steps, targets)
+        if routes is not None:
+            network.blends = [nc.spread_blend(b, routes) for b in network.blends]
+            routes.network.blends = network.blends + routes.network.blends
+            network, profit, uses, names = routes.network, routes.profit, routes.uses, routes.names
+            lower, upper = routes.lower, routes.upper
+            sinks = [(sid, int(q), share, price) for sid, k, share, price in sinks
+                     for q in np.flatnonzero(routes.process_of == k)]
+        path_of, process_of, material_of = (
+            (routes.path_of, routes.process_of, routes.material_of) if routes is not None else
+            (np.arange(profit.shape[1]), np.arange(len(network.processes)), np.arange(len(network.materials))))
+        self._minimums(lower, uses, network.processes)
         problem = Problem(
-            profit, uses, lower, upper, discount, network, [d.get("name") or d["id"] for d in lists["destinations"]],
+            profit, uses, lower, upper, discount, network, names,
             tonnes, grade, p.get("grade_label") or (str(p["grade"]) if grade is not None else ""),
             self._guess(profit, network), self.index, self._feed_resources(uses), sinks,
-            self.sources,
+            self.sources, path_of, process_of, material_of, own_outputs, path_profit, routes,
         )
         if not issues.errors:
             # The solver's own checks, for anything missed above.
             try:
-                bzn._check(network, E, R, T)
+                bzn._check(network, profit.shape[1], len(upper), T)
                 bzn.process_limits(network, uses, upper, T)
             except ValueError as error:
                 issues.error(str(error)[:1].upper() + str(error)[1:])
         return problem
+
+    def _carried(self, item, made, what):
+        """What each block's output holds of each content, (contents, blocks)."""
+        lists, me = self.lists, ("outputs", item["id"])
+        out = np.zeros((len(lists["contents"]), self.formulas.n))
+        for cid, formula in (item.get("carries") or {}).items():
+            j = self.ref("contents", cid, what, *me, "carries")
+            if j is None:
+                continue
+            name = lists["contents"][j].get("name") or cid
+            out[j] = self.blocks(formula, f"{what}: {name}", *me, f"carries:{cid}", 0.0)
+            if (out[j] < 0).any():
+                self.issues.error(f"{what}: {name} is negative for {int((out[j] < 0).sum()):,} blocks (use max(0, ...))",
+                                  *me, f"carries:{cid}")
+            elif ((out[j] > 0) & (made <= 0)).any():
+                self.issues.error(f"{what}: {int(((out[j] > 0) & (made <= 0)).sum()):,} blocks have {name} but make no tonnes",
+                                  *me, f"carries:{cid}")
+        return out
+
+    def _step(self, item, what, rates, materials, R):
+        """A process' ``network_contents.Step``."""
+        lists, me = self.lists, ("processes", item["id"])
+        names = [c.get("name") or c["id"] for c in lists["contents"]]
+        K, at = len(names), {"": 0, **{c["id"]: j + 1 for j, c in enumerate(lists["contents"])}}
+        finite = lambda v, text, key: v if np.isfinite(v) else self.issues.error(f"{text} must be finite", *me, key) or 0.0  # noqa: E731
+
+        def number(value, text, key):
+            return finite(self.number(value, f"{what}: {text}", *me, key, 0.0), f"{what}: {text}", key)
+
+        value, use, tables, shares = np.zeros(K), np.zeros((R, K)), {}, {}
+        if not K:
+            return nc.Step(tables, value, use, shares)
+        for cid, v in (item.get("value_per") or {}).items():
+            j = self.ref("contents", cid, f"{what} value", *me, "value_per")
+            if j is not None:
+                value[j] = number(v, f"value per unit of {names[j]}", f"value_per:{cid}")
+        for rid, row in (item.get("use_per") or {}).items():
+            r = self.ref("resources", rid, f"{what} use", *me, "use_per")
+            for cid, v in row.items():
+                j = self.ref("contents", cid, f"{what} use", *me, "use_per")
+                if r is not None and j is not None:
+                    use[1 + r, j] = number(v, f"use of {lists['resources'][r].get('name')} per unit of {names[j]}",
+                                           f"use_per:{rid}:{cid}")
+        for sid, share in (item.get("sinks") or {}).items():
+            if sid not in self.index["sinks"]:
+                continue
+            shares[sid] = number(1.0 if blank(share) else share, "rate", f"sinks:{sid}")
+            sink = lists["sinks"][self.index["sinks"][sid]]
+            for cid, price in (sink.get("pays") or {}).items():
+                j = self.ref("contents", cid, f"{self.name('sinks', sink)} price", "sinks", sid, "pays")
+                if j is not None:
+                    price = self.number(price, f"{self.name('sinks', sink)} price of {names[j]}", "sinks", sid, f"pays:{cid}", 0.0)
+                    value[j] += shares[sid] * finite(price, f"{self.name('sinks', sink)} price of {names[j]}", f"pays:{cid}")
+        for mid in item.get("outputs") or {}:
+            if mid not in self.index["materials"]:
+                continue
+            m = self.index["materials"][mid]
+            if not np.isfinite(rates[m]):
+                self.issues.error(f"{what}: rate of {materials[m].name} must be finite", *me, f"outputs:{mid}")
+                continue
+            A, rows = np.zeros((K + 1, K + 1)), (item.get("rates") or {}).get(mid) or {}
+            A[0, 0] = rates[m]
+            for made, row in rows.items():
+                if made not in at:
+                    self.ref("contents", made, f"{what} rates", *me, "rates")
+                    continue
+                part = names[at[made] - 1] if made else "tonnes"
+                for per, v in row.items():
+                    if per not in at:
+                        self.ref("contents", per, f"{what} rates", *me, "rates")
+                    elif made or per:
+                        A[at[made], at[per]] = number(v, f"{part} in {materials[m].name} per {'unit of ' + names[at[per] - 1] if per else 'tonne'}",
+                                                      f"rates:{mid}:{made}:{per}")
+            for j, c in enumerate(lists["contents"]):
+                if c["id"] in rows:
+                    continue
+                if A[0, 1:].any():  # the same grade wouldn't be linear
+                    self.issues.error(f"{what}: say how much {names[j]} goes into {materials[m].name}, as its tonnes depend on contents",
+                                      *me, f"rates:{mid}:{c['id']}:{c['id']}")
+                else:
+                    A[1 + j, 1 + j] = rates[m]
+            tables[m] = A
+        for j in range(K):
+            out = sum(A[1 + j, 1 + j] for A in tables.values()) + sum(shares.values())
+            if out > 1 + 1e-9 and tables:
+                self.issues.warning(f"{what} passes on {out:g} times the {names[j]} it takes", *me, "rates")
+        return nc.Step(tables, value, use, shares)
+
+    def _routes(self, network, profit, uses, lower, upper, names, carried, steps, targets):
+        """The problem with its contents followed (``network_contents``), or
+        ``None`` if they can't be."""
+        lists, piles = self.lists, {}
+        for m, item in enumerate(lists["materials"]):
+            what, me = f"{self.name('materials', item)}: what a tonne holds", ("materials", item["id"])
+            set_ = item.get("contents") or {}
+            piles[m] = []
+            for c in lists["contents"]:
+                v = set_.get(c["id"])
+                if blank(v) or v in nc.PILES:
+                    piles[m].append("lowest" if blank(v) else v)
+                    continue
+                v = self.number(v, what, *me, f"contents:{c['id']}")
+                if not 0 <= v < np.inf:
+                    self.issues.error(f"{what} must be finite and not negative", *me, f"contents:{c['id']}")
+                piles[m].append(v)
+        if self.issues.errors:
+            return None
+        contents = nc.Contents([c.get("name") or c["id"] for c in lists["contents"]], carried, steps, targets, piles)
+        try:
+            routes, warnings = nc.build_routes(network, contents, profit, uses, lower, upper, names)
+        except nc.RouteError as error:
+            message, kind, index = str(error), error.kind, error.index
+            self.issues.error(message, kind, lists[kind][index]["id"] if kind else None)
+            return None
+        for message, kind, index in warnings:
+            self.issues.warning(message, kind, lists[kind][index]["id"])
+        for t, blend in zip(targets, routes.network.blends):  # a pile's assumed grade that flatters the feed
+            taken = {network.processes[routes.process_of[q]].input for q, _, _ in blend.flows()}
+            for limit, safe, word in ((t.lower, "lowest", "minimum"), (t.upper, "highest", "maximum")):
+                for m in sorted(taken):
+                    how = piles[m][t.content]
+                    if np.isfinite(limit).any() and m in routes.piles and network.materials[m].capacity > 0 and how in nc.PILES and how != safe:
+                        self.issues.warning(f"Grade target “{t.name}”: {network.materials[m].name} counts at its {how} "
+                                            f"{contents.names[t.content]}, so the {word} may not really be met", "blends", t.id)
+        return routes
 
     def _sink_sources(self, sids, network, sinks):
         """What the feed of some sinks (counted together) is made of: ``[(output, weight)]``, blocks whose
@@ -795,8 +967,32 @@ class _Compiler:
                 flows.append((k, float(weight)))
         return blocks, flows
 
-    def _blends(self, network, bzn, sinks, output_ids):
-        lists, T = self.lists, self.T
+    def _content_target(self, item, what, lo, hi, steps):
+        """A grade target on a content, as a ``network_contents.Target``."""
+        lists, me = self.lists, ("blends", item["id"])
+        j = self.ref("contents", item["content"], what, *me, "content")
+        if item.get("destinations"):
+            self.issues.error(f"{what} is on a content, so it can't count blocks sent down a path: tick what reaches a sink, or what "
+                              "a step takes", *me, "destinations")
+        weights = np.zeros(len(steps))
+        for pid in item.get("processes") or {}:
+            k = self.ref("processes", pid, what, *me, "processes")
+            if k is not None:
+                weights[k] += 1
+        for sid in item.get("sinks") or []:
+            if self.ref("sinks", sid, what, *me, "sinks") is not None:
+                weights += [s.sinks.get(sid, 0.0) for s in steps]
+        self.sources[item["id"]] = dict(outputs=[], processes=[])
+        if j is None:
+            return None
+        if not weights.any():
+            self.issues.warning(f"{what} isn't attached to anything", *me, "destinations")
+        return nc.Target(item.get("name") or item["id"], j, weights, lo, hi, item["id"])
+
+    def _blends(self, network, bzn, sinks, output_ids, steps):
+        """Adds the grade targets on formulas to the network, and returns
+        those on contents."""
+        lists, T, targets = self.lists, self.T, []
         process_ids = [q["id"] for q in lists["processes"]]
         for item in lists["blends"]:
             what, me = self.name("blends", item), ("blends", item["id"])
@@ -805,7 +1001,13 @@ class _Compiler:
             if (lo > hi).any():
                 self.issues.error(f"{what}: its minimum is above its maximum", *me, "lower")
             if not (np.isfinite(lo).any() or np.isfinite(hi).any()):
-                self.issues.warning(f"{what} has no minimum or maximum, so it does nothing", *me, "lower")
+                self.issues.warning(f"{what} has no minimum or maximum, so it " + (
+                    "does nothing" if blank(item.get("content")) else "only reports the grade"), *me, "lower")
+            if not blank(item.get("content")):
+                target = self._content_target(item, what, lo, hi, steps)
+                if target is not None:
+                    targets.append(target)
+                continue
             grade = self.blocks(item.get("grade"), f"{what} grade", *me, "grade")
             fed = []
             if item.get("destinations"):
@@ -857,6 +1059,8 @@ class _Compiler:
                     count(k, setting, "processes", 1.0, False)
             sids = [sid for sid in item.get("sinks") or [] if self.ref("sinks", sid, what, *me, "sinks") is not None]
             blocks, flows = self._sink_sources(set(sids), network, sinks) if sids else ([], [])
+            if sids and self._content_made(set(sids), network, steps):
+                self.issues.error(f"{what}: the tonnes that reach it depend on contents, so its grade has to be a content too", *me, "grade")
             fed += [(network.outputs[o].destination, grade_of(o), share * network.outputs[o].tonnes) for o, share in blocks]
             self.sources[item["id"]] = dict(outputs=[output_ids[o] for o, _ in blocks],
                                             processes=[process_ids[k] for k, _ in flows])
@@ -878,6 +1082,16 @@ class _Compiler:
                     network.blends.append(bzn.NetworkBlend(f"{name} (min)", fed, lows, lower=lo))
                 if np.isfinite(hi).any():
                     network.blends.append(bzn.NetworkBlend(f"{name} (max)", fed, highs, upper=hi))
+        return targets
+
+    def _content_made(self, sids, network, steps):
+        """Whether tonnes a step makes from contents go on to these sinks."""
+        reach = {q.input for q, s in zip(network.processes, steps) if any(s.sinks.get(sid, 0) > 0 for sid in sids)}
+        while True:
+            more = {q.input for q in network.processes if any(m in reach for m in q.outputs)} - reach
+            if not more:
+                return any(m in reach and A[0, 1:].any() for s in steps for m, A in s.tables.items())
+            reach |= more
 
     def _flow_warnings(self, network, upper):
         lists, issues = self.lists, self.issues
@@ -889,8 +1103,8 @@ class _Compiler:
                 if network.materials[m].capacity > 0:
                     issues.warning(f"{what} is never used", *me)
                 else:
-                    issues.error(f"{what} is made but nothing takes it and it can't be stored: connect it to a transportation step "
-                                 "or sink, or give it storage", *me)
+                    issues.error(f"{what} is made but nothing takes it and it can't be stored: connect it to a processing or transportation "
+                                 "step or a sink, or give it storage", *me)
             elif m not in made and m in used:
                 issues.warning(f"Nothing makes {what[0].lower() + what[1:]}", *me)
             elif m not in made:
@@ -998,7 +1212,7 @@ def problem_size(problem):
     patterns = 1
     for i in net.investments:
         patterns *= i.last - i.first + 2
-    return dict(blocks=nB, destinations=E, periods=T, block_variables=nB * E * T,
+    return dict(blocks=nB, destinations=E, paths=len(problem.index.get("destinations", ())), periods=T, block_variables=nB * E * T,
                 flow_variables=len(net.processes) * T, build_variables=builds, patterns=patterns)
 
 
@@ -1151,4 +1365,45 @@ def demo_problem(pit, mill_scale=0.6, stockpile=2e6, invest=(500_000.0, 2, 5)):
     return spec
 
 
-TEMPLATES = dict(demo=demo_problem, plain=plain_problem, blank=blank_problem)
+def options_problem(pit):
+    """Ore that holds metal, treated one of two ways: option 1 makes a rich
+    product and some middlings, option 2 keeps all the metal in more tonnes
+    of product. The plan chooses block by block."""
+    m, grade = pit.model, minelib.GRADE_COLUMNS.get(pit.name)
+    if grade is None:
+        raise ValueError(f"Processing options need a pit with a grade; {pit.name}'s isn't known. Start from a blank problem")
+    spec = plain_problem(pit)
+    plants = [d for d in spec["destinations"] if not d["name"].startswith("Waste")]
+    if m.num_destinations != 2 or len(plants) != 1:
+        raise ValueError(f"Processing options need a pit with one waste and one plant path; {pit.name} has others")
+    (plant,), (waste,) = plants, [d for d in spec["destinations"] if d not in plants]
+    spec["name"], percent = f"{pit.name} processing options", "%" in grade[0]
+    spec["pit"]["fields"] = [
+        dict(name="tonnes", formula=spec["pit"]["tonnes"]),
+        dict(name="margin", formula=f"max({plant['profit']} - {waste['profit']}, 0)"),
+        dict(name="ore", formula="margin > 0"),
+        dict(name="metal", formula=f"where(ore, tonnes * c{grade[1]}{' / 100' if percent else ''}, 0)"),
+    ]
+    spec["pit"]["tonnes"] = "tonnes"
+    plant.update(name="Plant feed", profit=waste["profit"])
+    spec["contents"] = [dict(id="metal", name="Metal", unit="t" if percent else "unit")]
+    spec["materials"] = [dict(id=i, name=i, unit="t", note=note, capacity=0)
+                         for i, note in (("A", "ore"), ("B", "product"), ("C", "middlings"))]
+    spec["outputs"] = [dict(id="y1", destination=plant["id"], material="A", carries={"metal": "metal"}, **{"yield": "where(ore, tonnes, 0)"})]
+    price = "total(margin) / total(metal)"
+    step = dict(input="A", sinks={}, use={}, limit=None, role="processing", value=0)
+    move = dict(outputs={}, use={}, limit=None, value=0)
+    spec["processes"] = [
+        dict(step, id="o1", name="Option 1", note="product and middlings", outputs={"B": 0.5, "C": 0.3},
+             rates={"B": {"metal": {"metal": 0.5}}, "C": {"metal": {"metal": 0.125}}}),
+        dict(step, id="o2", name="Option 2", note="product only", outputs={"B": 0.8}, rates={"B": {"metal": {"metal": 1}}},
+             value="-0.4 * total(margin) / total(tonnes, ore)"),
+        dict(move, id="sb", name="B to port", input="B", sinks={"port": 1}),
+        dict(move, id="sc", name="C to yard", input="C", sinks={"yard": 1}),
+    ]
+    spec["sinks"] = [dict(id="port", name="Port", price=0, pays={"metal": f"1.6 * {price}"}),
+                     dict(id="yard", name="Yard", price=0, pays={"metal": f"0.6 * {price}"})]
+    return spec
+
+
+TEMPLATES = dict(demo=demo_problem, options=options_problem, plain=plain_problem, blank=blank_problem)

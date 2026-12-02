@@ -297,3 +297,9 @@ dialog .list { margin-top: 10px; }
 .credit small { display: block; font-size: 10px; color: var(--faint); }
 .credit img { height: 26px; width: auto; }
 :root[data-theme="dark"] .credit img { background: #fff; border-radius: 6px; padding: 2px; }  /* the logos' dark blues need a light ground */
+
+/* How a step changes tonnes and contents. */
+table.rates { border-collapse: collapse; width: 100%; margin: 4px 0; }
+table.rates th, table.rates td { padding: 2px 4px 2px 0; text-align: left; font-size: 12px; font-weight: normal; }
+table.rates th { color: var(--muted); vertical-align: bottom; }
+table.rates input { width: 100%; min-width: 46px; }

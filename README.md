@@ -61,6 +61,36 @@ You can also put the unzipped files in that folder yourself and reload the page.
 **Pit solver** is *Automatic* by default: it uses the graphics card if it can, and
 OR-Tools on the processor if not.
 
+## Processing that changes tonnes and grade
+
+Add a **content** (such as Fe) on the left, and say in each yield how much of it
+a block has. Then connect the material to one **Processing** step per option.
+The plan chooses between the options, block by block.
+
+Example: 100 t of A holding 40 t of Fe becomes *either* 50 t of B (20 t Fe) and
+30 t of C (5 t Fe), *or* 80 t of B (40 t Fe).
+
+| Step | Makes | Per t of A | Per t of Fe in A |
+|---|---|---|---|
+| Option 1 | B, t | 0.5 | |
+| | Fe in B, t | | 0.5 |
+| | C, t | 0.3 | |
+| | Fe in C, t | | 0.125 |
+| Option 2 | B, t | 0.8 | |
+| | Fe in B, t | | 1 |
+
+Any box can be filled, so tonnes can depend on Fe too. Sinks can pay per t of Fe,
+and grade targets can limit it. Leave a content's row empty to keep the grade.
+
+- **Before a stockpile**, every block's Fe is followed exactly. This assumes
+  blocks that take different options aren't mixed first.
+- **After a stockpile**, every tonne counts as holding the same Fe. You choose
+  how much: the lowest, average or highest that can go in, or a number.
+- Each combination of a path and its options makes the problem bigger. 64 is the
+  most.
+
+To try it, press **New** and choose **Processing options**.
+
 ## What's in here
 
 | Folder | What it holds |
@@ -77,6 +107,7 @@ In `src/motherlode`:
 |---|---|
 | `bz.py` | the Bienstock–Zuckerberg (BZ) method and the pit solvers |
 | `bz_stockpiles.py`, `bz_network.py` | add stockpiles, then the transportation network |
+| `network_contents.py` | follows contents such as Fe through processing options |
 | `rounding*.py` | turn the LP's answer into a block-by-block schedule |
 | `minelib.py` | reads MineLib files |
 | `network_spec.py`, `network_solve.py` | problem files, and solving them |

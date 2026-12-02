@@ -99,9 +99,10 @@ function showNumber(v) {
 }
 
 // ---------------------------------------------------------------- the problem
-const LISTS = ["resources", "destinations", "materials", "outputs", "processes", "sinks", "investments", "blends"];
+const LISTS = ["resources", "destinations", "materials", "outputs", "processes", "sinks", "investments", "blends", "contents"];
 const NODES = ["destinations", "materials", "processes", "sinks"];
-const KIND = { pit: "Pit", resources: "Resource", destinations: "Path", materials: "Material", outputs: "Yield", processes: "Transportation", sinks: "Sink", investments: "Investment", blends: "Grade target" };
+const KIND = { pit: "Pit", resources: "Resource", destinations: "Path", materials: "Material", outputs: "Yield", processes: "Transportation", sinks: "Sink", investments: "Investment", blends: "Grade target", contents: "Content" };
+const kindName = (kind, item) => (kind === "processes" && item.role === "processing" ? "Processing" : KIND[kind]);
 
 let spec = null;         // the problem (see network_spec.py)
 let pit = null;          // its block model: size and columns
@@ -145,7 +146,10 @@ function normalise(p) {  // fill in what a file may leave out
   p.solve = { precision: "accurate", max_flow: "auto", schedule: true, restarts: 0, max_solves: 12, highs: "auto", ...(p.solve || {}) };
   if (!["auto", "ortools", "gpu"].includes(p.solve.max_flow)) p.solve.max_flow = "auto";  // a solver since removed
   for (const d of p.destinations) d.use = d.use || {};
-  for (const x of p.processes) for (const k of ["use", "outputs", "sinks"]) x[k] = x[k] || {};
+  for (const x of p.processes) for (const k of ["use", "outputs", "sinks", "rates", "value_per", "use_per"]) x[k] = x[k] || {};
+  for (const o of p.outputs) o.carries = o.carries || {};
+  for (const k of p.sinks) k.pays = k.pays || {};
+  for (const m of p.materials) m.contents = m.contents || {};
   for (const b of p.blends) { b.destinations = b.destinations || []; b.processes = b.processes || {}; b.sinks = b.sinks || []; b.yields = b.yields || {}; b.counts = b.counts || {}; }
   return p;
 }

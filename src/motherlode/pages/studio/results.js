@@ -115,6 +115,13 @@ function resultsFor(kind, i) {
     out.push(barChart("Made", r.made[i.id], { unit }), barChart("Used", r.used[i.id], { unit }));
     if (stored(i)) out.push(barChart("Held at the end of the period", r.held[i.id], { unit }));
   }
+  if ((kind === "materials" || kind === "sinks") && r.contents?.[kind]?.[i.id]) {
+    const tonnes = kind === "materials" ? r.made[i.id] : r.sinks[i.id];
+    for (const [cid, v] of Object.entries(r.contents[kind][i.id])) {
+      const c = find("contents", cid);
+      if (c) out.push(barChart(`${c.name} ${kind === "sinks" ? "received" : "made"}`, v, { unit: c.unit || "" }), barChart(`${c.name} per ${kind === "sinks" ? "unit received" : `${unit || "unit"} made`}`, v.map((x, t) => (tonnes[t] > 1e-3 ? x / tonnes[t] : null)), { dots: true }));
+    }
+  }
   if (kind === "processes" && r.processes[i.id]) out.push(barChart("Taken in", r.processes[i.id], { unit: of(i.input) }));
   if (kind === "sinks" && r.sinks[i.id]) out.push(barChart("Received", r.sinks[i.id], { unit: of(spec.processes.find((p) => i.id in p.sinks)?.input) }));
   if (kind === "sinks") for (const b of spec.blends) if (b.sinks.includes(i.id)) out.push(...gradeCharts(r, b, b.name));
@@ -355,7 +362,9 @@ function tableRows() {
   const add = (group, list) => { if (list.length) rows.push([group], ...list); };
   add("Pit", [["Dug, t", r.mined], ...Object.entries(r.destinations).map(([id, v]) => [`${name("destinations", id)}, t`, v])]);
   add("Materials", Object.keys(r.made).flatMap((id) => [[`${name("materials", id)} made, ${unit(id)}`, r.made[id]], [`${name("materials", id)} used, ${unit(id)}`, r.used[id]], ...(stored(item("materials", id)) ? [[`${name("materials", id)} held, ${unit(id)}`, r.held[id]]] : [])]));
-  add("Transportation", Object.entries(r.processes).map(([id, v]) => [`${name("processes", id)}, ${unit(item("processes", id)?.input)} in`, v]));
+  const held = (kind, id, word) => Object.entries(r.contents?.[kind]?.[id] || {}).map(([cid, v]) => [`${item("contents", cid)?.name || cid} in ${name(kind, id)}${word}, ${item("contents", cid)?.unit || "units"}`, v]);
+  add("Contents", [...Object.keys(r.made).flatMap((id) => held("materials", id, " made")), ...Object.keys(r.sinks).flatMap((id) => held("sinks", id, ""))]);
+  add("Processing and transportation", Object.entries(r.processes).map(([id, v]) => [`${name("processes", id)}, ${unit(item("processes", id)?.input)} in`, v]));
   add("Sinks", Object.entries(r.sinks).map(([id, v]) => [name("sinks", id), v]));
   add("Resources", Object.entries(r.resources).flatMap(([id, v]) => [[`${name("resources", id)} used, ${item("resources", id)?.unit || "units"}`, v], ...(r.limits[id].some((x) => x != null) ? [[`${name("resources", id)} limit`, r.limits[id]]] : [])]));
   add("Average grades", r.blends.map((b) => [b.name, b.grade]));

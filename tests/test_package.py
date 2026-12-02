@@ -139,6 +139,281 @@ def test_sink_grade_target(home):
     assert network_spec.compile_problem(spec, pit)[0].sources["g1"] == dict(outputs=["y1"], processes=[])
 
 
+def fe_problem(stored=False, options=("1", "2")):
+    """The brief's example on the tiny mine. Ore is 100 t per 1000 t block,
+    with 10 to 50 t of Fe. Option 1 makes 0.5 t of B and 0.3 t of C per tonne,
+    with 50% and 12.5% of the Fe. Option 2 makes 0.8 t of B with all of it."""
+    spec = network_spec.TEMPLATES["plain"](network_spec.load_pit("tiny"))
+    spec["solve"].update(highs="never", max_flow="ortools")
+    spec["pit"]["fields"] = [dict(name="ore", formula="c1 > 0"), dict(name="fe", formula="where(ore, 10 + 10 * x, 0)")]
+    plant = next(d for d in spec["destinations"] if "r2" in d["use"])
+    plant["profit"] = "profit0"
+    spec["contents"] = [dict(id="fe", name="Fe", unit="t")]
+    spec["materials"] = [dict(id="A", name="A", unit="t", capacity="inf" if stored else 0),
+                         dict(id="B", name="B", unit="t", capacity=0), dict(id="C", name="C", unit="t", capacity=0)]
+    spec["outputs"] = [dict(id="y1", destination=plant["id"], material="A", carries={"fe": "fe"}, **{"yield": "where(ore, 100, 0)"})]
+    step = dict(input="A", sinks={}, use={}, limit=None, role="processing")
+    spec["processes"] = [p for p in [
+        dict(step, id="o1", name="Option 1", outputs={"B": 0.5, "C": 0.3}, value=0,
+             rates={"B": {"fe": {"fe": 0.5}}, "C": {"fe": {"fe": 0.125}}}),
+        dict(step, id="o2", name="Option 2", outputs={"B": 0.8}, value=-20, rates={"B": {"fe": {"fe": 1}}})] if p["id"][1] in options]
+    move = dict(outputs={}, use={}, limit=None)
+    spec["processes"] += [dict(move, id="sb", name="Sell B", input="B", sinks={"port": 1}, value=-2),
+                          dict(move, id="sc", name="Sell C", input="C", sinks={"yard": 1}, value=0)]
+    spec["sinks"] = [dict(id="port", name="Port", price=10, pays={"fe": 200}), dict(id="yard", name="Yard", price=5, pays={"fe": 100})]
+    return spec
+
+
+def compiled(spec):
+    problem, issues, _ = network_spec.compile_problem(spec, network_spec.load_pit("tiny"))
+    assert not issues.errors, issues.errors
+    return problem, [i["message"] for i in issues]
+
+
+def best(spec):
+    """``(value, report)``: the LP solved whole by HiGHS."""
+    from scipy.optimize import linprog
+
+    from motherlode import bz_network, minelib, network_solve
+
+    p, _ = compiled(spec)
+    arcs = minelib.read_precedence(paths.minelib_data() / "tiny" / "tiny.prec", 75)
+    lp = bz_network.build_network_lp(p.profit, arcs, p.uses, p.lower, p.upper, p.discount, p.network)
+    full = lp.full_lp()
+    found = linprog(full.c, A_ub=full.A_ineq, b_ub=full.b_ineq, bounds=np.c_[full.lower_bounds, full.upper_bounds], method="highs")
+    assert found.status == 0, found.message
+    z, u = found.x[:lp.n], found.x[lp.n:]
+    prices = np.ones(len(p.network.materials))
+    return -found.fun, network_solve.schematic_data(p, lp, z, u, p.upper, np.zeros(lp.num_periods), np.zeros((0, lp.num_periods)), prices)
+
+
+def total(report, *keys):
+    for k in keys:
+        report = report[k]
+    return np.sum(report)
+
+
+def by_hand(steps, **limits):
+    """``fe_problem`` as one path per option, every number worked out:
+    ``steps`` is ``(value per block formula)`` per path."""
+    spec = network_spec.TEMPLATES["plain"](network_spec.load_pit("tiny"))
+    spec["solve"].update(highs="never", max_flow="ortools")
+    spec["pit"]["fields"] = [dict(name="ore", formula="c1 > 0"), dict(name="fe", formula="where(ore, 10 + 10 * x, 0)")]
+    plant = next(d for d in spec["destinations"] if "r2" in d["use"])
+    spec["destinations"] = [d for d in spec["destinations"] if d is not plant]
+    spec["destinations"] += [dict(plant, id=f"h{i}", name=f"H{i}", profit=f"profit0 + where(ore, {v}, 0)") for i, v in enumerate(steps)]
+    return spec
+
+
+OPTION1 = "50 * (10 - 2) + 0.5 * fe * 200 + 30 * 5 + 0.125 * fe * 100"
+OPTION2 = "-20 * 100 + 80 * (10 - 2) + fe * 200"
+
+
+def test_contents_brief(home):
+    """100 t of A with 40 t Fe: 50 t B (20 t) and 30 t C (5 t), or 80 t B (40 t)."""
+    for option, (b, b_fe, c, c_fe) in {"1": (0.5, 0.5, 0.3, 0.125), "2": (0.8, 1, 0, 0)}.items():
+        spec = fe_problem(options=(option,))
+        spec["pit"]["fields"][1]["formula"] = "where(ore, 40, 0)"
+        if option == "2":
+            spec["materials"], spec["processes"] = spec["materials"][:2], [p for p in spec["processes"] if p["id"] != "sc"]
+        value, r = best(spec)
+        a = total(r, "made", "A")
+        assert a > 0 and np.isclose(total(r, "contents", "materials", "A", "fe"), 0.4 * a)
+        assert np.isclose(total(r, "made", "B"), b * a) and np.isclose(total(r, "contents", "materials", "B", "fe"), b_fe * 0.4 * a)
+        assert np.isclose(total(r, "contents", "sinks", "port", "fe"), b_fe * 0.4 * a)
+        if c:
+            assert np.isclose(total(r, "made", "C"), c * a) and np.isclose(total(r, "contents", "materials", "C", "fe"), c_fe * 0.4 * a)
+        assert np.isclose(sum(r["discounted_value"]), value, rtol=1e-4) and np.isclose(r["value"], value, rtol=1e-4)
+        money = np.array(r["pit_value"]) + np.array(r["network_value"])
+        assert np.allclose(money * 1.1 ** -np.arange(4.0), r["discounted_value"], rtol=1e-4, atol=1)
+
+
+def test_contents_block_choice(home):
+    """Each block picks its option: the same as one path per option, by hand."""
+    value, r = best(fe_problem())
+    assert np.isclose(value, best(by_hand([OPTION1, OPTION2]))[0], rtol=1e-7)
+    assert total(r, "processes", "o1") > 1 and total(r, "processes", "o2") > 1  # both are worth using
+    assert value > best(by_hand([OPTION1]))[0] + 1 and value > best(by_hand([OPTION2]))[0] + 1
+    p, _ = compiled(fe_problem())
+    assert p.names == ["Waste dump", "Plant feed 1: Option 1", "Plant feed 1: Option 2"]
+    # The route's split adds up: B is what both options make of it.
+    assert np.isclose(total(r, "made", "B"), 0.5 * total(r, "processes", "o1") + 0.8 * total(r, "processes", "o2"))
+    assert np.isclose(total(r, "made", "A"), total(r, "processes", "o1") + total(r, "processes", "o2"))
+
+
+def test_contents_costs(home):
+    """Cost and resource use per unit of content, and tonnes made from it."""
+    spec = fe_problem()
+    spec["processes"][0].update(value_per={"fe": -30}, use_per={"r2": {"fe": 5}})
+    spec["processes"][1].update(outputs={"B": 0}, rates={"B": {"": {"fe": 1.5}, "fe": {"fe": 1}}})
+    hand = by_hand([OPTION1 + " - 30 * fe", "-20 * 100 + 1.5 * fe * (10 - 2) + fe * 200"])
+    hand["destinations"][1]["use"] = {**hand["destinations"][1]["use"], "r2": f"{hand['destinations'][1]['use']['r2']} + 5 * fe"}
+    value, r = best(spec)
+    assert np.isclose(value, best(hand)[0], rtol=1e-7) and total(r, "processes", "o2") > 0
+    assert max(r["resources"]["r2"]) <= 8000 * (1 + 1e-6)
+
+
+def test_contents_chain(home):
+    """A second choice further on: C is sold, or leached into B."""
+    spec = fe_problem()
+    spec["processes"].append(dict(id="leach", name="Leach", input="C", outputs={"B": 0.4}, sinks={}, value=-3, use={}, limit=None,
+                                  rates={"B": {"fe": {"fe": 0.9}}}))
+    leached = "50 * (10 - 2) + 0.5 * fe * 200 + 30 * -3 + 12 * (10 - 2) + 0.9 * 0.125 * fe * 200"
+    value, r = best(spec)
+    assert np.isclose(value, best(by_hand([OPTION1, leached, OPTION2]))[0], rtol=1e-7) and total(r, "processes", "leach") > 0
+    assert compiled(spec)[0].profit.shape[1] == 4
+    # A limit on a step in the middle of a route.
+    spec["processes"][-1]["limit"] = 5
+    limited, r = best(spec)
+    assert limited < value and max(r["processes"]["leach"]) <= 5 + 1e-6
+
+
+def test_contents_transport(home):
+    """Ways that differ only per tonne share a mixture, and steps that say
+    nothing of a content keep its grade."""
+    spec = fe_problem()
+    rail = dict(id="rail", name="Rail", unit="t", capacity=0)
+    spec["materials"].append(rail)
+    truck = dict(input="B", sinks={}, use={}, limit=None)
+    spec["processes"][2]["input"] = "rail"
+    spec["processes"] += [dict(truck, id="t1", name="Truck", outputs={"rail": 1}, value=-1),
+                          dict(truck, id="t2", name="Belt", outputs={"rail": 1}, value=0, limit=100)]
+    value, r = best(spec)
+    assert compiled(spec)[0].profit.shape[1] == 3
+    assert max(r["processes"]["t2"]) <= 100 + 1e-6 and total(r, "processes", "t1") > 0
+    assert np.isclose(total(r, "contents", "sinks", "port", "fe"), total(r, "contents", "materials", "B", "fe"))
+    spec["processes"][-1]["limit"] = None
+    assert np.isclose(best(spec)[0], best(fe_problem())[0], rtol=1e-7)
+    # Losing some Fe on the way makes them different.
+    spec["processes"][-1]["rates"] = {"rail": {"fe": {"fe": 0.9}}}
+    assert compiled(spec)[0].profit.shape[1] == 5
+
+
+def test_contents_pile(home):
+    """Past a stockpile a tonne holds what was asked, and clones share limits."""
+    values = {}
+    for how in (None, "lowest", "average", "highest", 0.1, 0.3):
+        spec = fe_problem(stored=True)
+        spec["materials"][0]["contents"] = {"fe": how}
+        values[how], r = best(spec)
+        fe = {None: 0.1, "lowest": 0.1, "highest": 0.5}.get(how, how)
+        if how == "average":
+            fe = r["contents"]["piles"]["A"]["fe"]
+            assert 0.1 < fe < 0.5
+        assert compiled(spec)[0].profit.shape[1] == 2
+        assert np.isclose(r["contents"]["piles"]["A"]["fe"], fe)
+        o1, o2 = total(r, "processes", "o1"), total(r, "processes", "o2")
+        assert np.isclose(total(r, "contents", "materials", "B", "fe"), fe * (0.5 * o1 + o2), rtol=1e-4, atol=0.1)
+    assert np.isclose(values[None], values["lowest"]) and np.isclose(values[0.1], values["lowest"])
+    assert values["lowest"] < values["average"] < values["highest"]
+
+    # Reclaim into a choice: A pile -> feed F -> the options.
+    spec = fe_problem(stored=True)
+    spec["materials"][0]["contents"] = {"fe": "highest"}
+    spec["materials"].append(dict(id="F", name="F", unit="t", capacity=0))
+    for p in spec["processes"][:2]:
+        p["input"] = "F"
+    spec["processes"].append(dict(id="rec", name="Reclaim", input="A", outputs={"F": 1}, sinks={}, value=0, use={}, limit=None))
+    assert np.isclose(best(spec)[0], values["highest"], rtol=1e-7)
+    spec["processes"][0]["limit"] = 150
+    spec["processes"][-1]["limit"] = 250
+    p, _ = compiled(spec)
+    assert sorted(q.name for q in p.network.processes if q.name.startswith("Reclaim")) == ["Reclaim: Option 1", "Reclaim: Option 2"]
+    _, r = best(spec)
+    assert max(r["processes"]["rec"]) <= 250 + 1e-6 and max(r["processes"]["o1"]) <= 150 + 1e-6 and total(r, "processes", "rec") > 0
+    assert len(r["resources"]) == len(spec["resources"])
+
+
+def test_contents_target(home):
+    """A grade target on a content, in the LP and the schedule."""
+    spec = fe_problem()
+    free = solved(home, spec, "free")
+    target = dict(id="g1", name="Port Fe", content="fe", lower=0.55, upper=None, destinations=[], processes={}, sinks=["port"])
+    spec["blends"] = [target]
+    tight = solved(home, spec, "tight")
+    for stage in ("lp", "schedule"):
+        r = tight[stage]
+        tonnes, fe = np.array(r["sinks"]["port"]), np.array(r["contents"]["sinks"]["port"]["fe"])
+        assert tonnes.sum() > 0 and (fe >= 0.55 * tonnes - 0.01 * tonnes.max()).all()
+        assert np.allclose(r["blends"][0]["tonnes"], tonnes, atol=0.5)
+        assert (np.array(free[stage]["contents"]["sinks"]["port"]["fe"]) < 0.54 * np.array(free[stage]["sinks"]["port"])).any()
+        a, b = r["contents"]["materials"]["A"]["fe"], r["contents"]["materials"]["B"]["fe"]
+        assert sum(b) <= sum(a) + 0.1
+    assert tight["lp"]["bound"] < free["lp"]["bound"]
+    assert np.isclose(free["lp"]["bound"], best(fe_problem())[0], rtol=1e-4)
+    assert tight["schedule"]["value"] <= tight["lp"]["bound"] * (1 + 1e-6)
+    # It can be on what a step takes, and reports the grade without limits.
+    spec["blends"] = [dict(target, lower=0.35, sinks=[], processes={"o1": "worst"})]
+    r = best(spec)[1]
+    assert all(g is None or g >= 0.35 - 1e-6 for g in r["blends"][0]["grade"])
+    # A minimum on a pile counted at its highest is pointed out.
+    spec = fe_problem(stored=True)
+    spec["blends"], spec["materials"][0]["contents"] = [target], {"fe": "highest"}
+    assert any("may not really be met" in m for m in compiled(spec)[1])
+    spec["materials"][0]["contents"] = {}
+    assert not any("may not really be met" in m for m in compiled(spec)[1])
+
+
+def test_contents_build(home):
+    """A processing step that has to be built first."""
+    spec = fe_problem()
+    spec["resources"].append(dict(id="r3", name="Mill 2", unit="t", lower=None, upper=0, box=False))
+    spec["processes"][1].update(use={"r3": 1}, value=0)
+    spec["investments"] = [dict(id="i1", name="Mill 2", resource="r3", added=400, capex=3000, first=2, last=3)]
+    r = solved(home, spec, "build")["schedule"]
+    used, built = r["processes"]["o2"], r["builds"]["i1"]
+    assert sum(built) == 1 and sum(used) > 0 and not any(used[:built.index(1)]) and max(used) <= 400 + 0.1
+
+
+def test_contents_unused(home):
+    """Contents nothing depends on change nothing."""
+    spec = sink_problem(lower=3.5, split=True)
+    value = best(spec)[0]
+    spec["contents"] = [dict(id="fe", name="Fe", unit="t")]
+    spec["outputs"][0]["carries"] = {"fe": "x"}
+    assert np.isclose(best(spec)[0], value, rtol=1e-9) and compiled(spec)[0].profit.shape[1] == 2
+
+
+def test_contents_errors(home):
+    def says(change, level="error"):
+        spec = fe_problem()
+        change(spec)
+        return " | ".join(i["message"] for i in network_spec.compile_problem(spec, network_spec.load_pit("tiny"))[1] if i["level"] == level)
+
+    def loop(spec):
+        spec["processes"].append(dict(id="back", name="Back", input="C", outputs={"A": 0.5}, sinks={}, value=0, use={}, limit=None))
+
+    def negative(spec):
+        spec["processes"][0]["rates"]["B"][""] = {"fe": -2}
+
+    def many(spec):
+        for i in range(70):
+            spec["processes"].append(dict(spec["processes"][0], id=f"x{i}", name=f"X{i}", value_per={"fe": i + 1}))
+
+    def unsaid(spec):
+        spec["processes"][0]["rates"] = {"B": {"": {"fe": 1}}}
+
+    def more(spec):
+        spec["processes"][0]["rates"]["B"]["fe"] = {"fe": 1}
+
+    def no_tonnes(spec):
+        spec["outputs"][0]["carries"]["fe"] = "1"
+
+    def formula_target(spec):
+        spec["processes"][1]["rates"]["B"][""] = {"fe": 1}
+        spec["blends"] = [dict(id="g", name="G", lower=1, grade="fe", tonnes="1", sinks=["port"], destinations=[], processes={})]
+
+    assert "in a loop" in says(loop)
+    assert "negative amount of tonnes in B for" in says(negative)
+    assert "combinations" in says(many)
+    assert "say how much Fe" in says(unsaid)
+    assert "times the Fe it takes" in says(more, "warning")
+    assert "make no tonnes" in says(no_tonnes)
+    assert "has to be a content" in says(formula_target)
+    with pytest.raises(ValueError, match="must be a table"):
+        network_spec.check_shape({**fe_problem(), "processes": [dict(id="p", rates={"B": 3})]})
+
+
 def test_pit_solver(home, monkeypatch):
     """Automatic uses the graphics card if it works, and otherwise OR-Tools."""
     spec = network_spec.TEMPLATES["plain"](network_spec.load_pit("tiny"))
