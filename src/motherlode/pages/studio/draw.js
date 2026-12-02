@@ -7,7 +7,6 @@ let world;
 
 // ---------------------------------------------------------------- geometry
 const SIZE = { pit: [204, 138], destinations: [250, 80], processes: [244, 78], sinks: [112, 84], pill: [128, 90], heap: [130, 98] };
-const HEADS = [["PIT", 122], ["PATHS", 485], ["MATERIALS", 853], ["PROCESSING, TRANSPORTATION", 1182], ["SINKS", 1416]];
 
 function nodeOf(kind, id) {
   const item = kind === "pit" ? spec.pit : find(kind, id);
@@ -251,8 +250,6 @@ function draw() {
     top[u] = Math.max(top[u] || 0, result.period ? Math.max(...f) : e.now);
   }
   world = s("g", {},
-    // The headings only fit a drawing with one column of materials.
-    !spec.materials.some((m) => m.x > 1000) && HEADS.map(([a, x]) => label(x, 0, a, "head")),
     boxes().filter((b) => !b.stray).map(drawBox),
     list.map((e) => drawEdge(e, top[flowUnit(e)] || 1, lit)),
     list.filter((e) => e.first).map((e) => s("circle", { cx: e.dot.x, cy: e.dot.y, r: 6, fill: "var(--dest-line)", "pointer-events": "none", opacity: lit ? 0.28 : null })),

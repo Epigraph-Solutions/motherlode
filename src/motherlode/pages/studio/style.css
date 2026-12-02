@@ -91,7 +91,6 @@ body.results #hint { display: none; }
 svg text { font-family: Outfit, system-ui, sans-serif; fill: var(--text); }
 svg .m { font-family: "IBM Plex Mono", ui-monospace, monospace; fill: var(--muted); font-size: 14px; }
 svg .m.cap { fill: var(--opt-text); font-size: 13px; letter-spacing: .05em; }
-svg .head { font-size: 13.5px; letter-spacing: .07em; fill: var(--muted); text-anchor: middle; }
 svg .t { font-weight: 600; font-size: 17px; }
 .node { cursor: move; outline: none; }
 .node .shape { stroke-width: 2; }
