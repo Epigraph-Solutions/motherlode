@@ -25,11 +25,7 @@ function renderLeft() {
     return h("button", { class: "row" + (sel?.kind === kind && sel.id === i.id ? " on" : ""), onclick: () => select({ kind, id: i.id }) },
       bad.length > 0 && h("i", { class: "dot", style: `background:var(${colour})` }), h("b", {}, i.name || i.id), h("span", {}, sub(i)));
   })) : h("div", { class: "empty" }, "None yet"));
-  const newBlend = () => {
-    const b = { id: newId("g"), name: newName("blends", "Feed grade"), lower: null, upper: null, grade: spec.pit.grade || "", tonnes: blockTonnes(), destinations: [], processes: {} };
-    spec.blends.push(b);
-    return { kind: "blends", id: b.id };
-  };
+  const newBlend = () => ({ kind: "blends", id: addBlend("Feed grade").id });
   const newInvestment = () => {
     const r = spec.resources.find((x) => x.upper === 0) || spec.resources[0];
     if (!r) { toast("Add a resource first. An investment adds to a resource's limit."); return null; }
@@ -336,7 +332,7 @@ function renameField(f, input) {
     for (const p of spec.processes) { each(p, "value", "limit"); all(p.use); all(p.outputs); all(p.sinks); }
     for (const k of spec.sinks) each(k, "price");
     for (const i of spec.investments) each(i, "added", "capex");
-    for (const b of spec.blends) { each(b, "grade", "tonnes", "lower", "upper"); all(b.processes); }
+    for (const b of spec.blends) { each(b, "grade", "tonnes", "lower", "upper"); for (const o of [b.processes, b.yields, b.counts]) all(o); }
     f.name = to;
   }, { panel: true });
 }
@@ -383,7 +379,9 @@ function sinkPanel(k) {
   return [
     titlebar("Sink", k.name), issuesFor("sinks", k.id), resultsFor("sinks", k), nameField(k),
     numberField(`Pays per ${unit}`, () => k.price, (v) => { k.price = v ?? 0; }, "price" + k.id, { hint: "0 for a dump." }),
-    section("Fed by", feeders.map((p) => goTo(p.name, { kind: "processes", id: p.id }))), copyButton()];
+    section("Fed by", feeders.map((p) => goTo(p.name, { kind: "processes", id: p.id }))),
+    section("Grade targets", spec.blends.filter((b) => b.sinks.includes(k.id)).map((b) => goTo(b.name, { kind: "blends", id: b.id })),
+      h("button", { class: "btn small", onclick: () => { let b; mutate(() => { b = addBlend(`${k.name} grade`, { sinks: [k.id] }); }); select({ kind: "blends", id: b.id }); } }, "+ Add a grade target")), copyButton()];
 }
 function linkPanel() {
   const { to, id } = sel, p = find("processes", sel.process), kind = to === "sinks" ? "sinks" : "materials", name = labelOf(kind, id);
@@ -417,29 +415,36 @@ function investmentPanel(i) {
 }
 function blendPanel(b) {
   const tick = (kind, i) => {
-    const on = kind === "destinations" ? b.destinations.includes(i.id) : i.id in b.processes;
+    const on = kind === "processes" ? i.id in b.processes : b[kind].includes(i.id);
     const c = h("input", { type: "checkbox", checked: on, onchange: () => mutate(() => {
-      if (kind === "destinations") b.destinations = c.checked ? [...b.destinations, i.id] : b.destinations.filter((d) => d !== i.id);
+      if (kind !== "processes") b[kind] = c.checked ? [...b[kind], i.id] : b[kind].filter((d) => d !== i.id);
       else if (c.checked) b.processes[i.id] = "worst";
       else delete b.processes[i.id];
     }, { panel: true }) });
     return h("label", { class: "check", style: "margin-bottom:4px" }, c, h("span", {}, i.name));
   };
-  const counted = (p) => {
-    const v = b.processes[p.id], mode = v === "worst" || v === "average" ? v : "n";
-    const pick = h("select", { "aria-label": "Grade of " + p.name, onchange: () => mutate(() => { b.processes[p.id] = pick.value === "n" ? 0 : pick.value; }, { panel: true }) },
+  const counted = (key) => (p) => {
+    const v = b[key][p.id] ?? "worst", mode = v === "worst" || v === "average" ? v : "n";
+    const pick = h("select", { "aria-label": "Grade of " + p.name, onchange: () => mutate(() => { b[key][p.id] = pick.value === "n" ? 0 : pick.value; }, { panel: true }) },
       [["worst", "Worst grade that can go in (safe)"], ["average", "Average grade that can go in"], ["n", "A grade I type"]].map(([x, t]) => h("option", { value: x }, t)));
     pick.value = mode;
-    return h("div", { class: "card" }, h("div", { class: "cardhead" }, h("b", {}, p.name)), pick, mode === "n" && h("div", { style: "margin-top:6px" }, formulaBox("Grade of " + p.name, () => b.processes[p.id], (x) => { b.processes[p.id] = x ?? 0; }, "bgrade" + b.id + p.id, { number: true })));
+    return h("div", { class: "card" }, h("div", { class: "cardhead" }, h("b", {}, p.name)), pick, mode === "n" && h("div", { style: "margin-top:6px" }, formulaBox("Grade of " + p.name, () => b[key][p.id], (x) => { b[key][p.id] = x ?? 0; }, "bgrade" + key + b.id + p.id, { number: true })));
   };
   const fed = spec.processes.filter((p) => p.id in b.processes);
+  // What reaches the sinks, as the last check worked it out.
+  const from = (b.sinks.length && check.sources?.[b.id]) || { outputs: [], processes: [] };
+  const yields = from.outputs.map((id) => find("outputs", id)).filter(Boolean), flows = from.processes.map((id) => find("processes", id)).filter(Boolean);
+  const oneYield = (o) => formulaField(`${labelOf("materials", o.material)} from ${labelOf("destinations", o.destination)}`, () => b.yields[o.id], (v) => { if (blank(v)) delete b.yields[o.id]; else b.yields[o.id] = v; }, "byield" + b.id + o.id, { empty: "The grade of a block, as above" });
   return [
     titlebar("Grade target", b.name), issuesFor("blends", b.id), resultsFor("blends", b),
-    h("div", { class: "hint flat", style: "margin-bottom:10px" }, "Keeps a feed's average grade within limits in every period."), nameField(b),
+    h("div", { class: "hint flat", style: "margin-bottom:10px" }, "Keeps the average grade of a feed, or of what reaches a sink, within limits in every period."), nameField(b),
     periodsField("Lowest average grade", () => b.lower, (v) => { b.lower = v; }, "lower" + b.id, { placeholder: "none" }),
     periodsField("Highest average grade", () => b.upper, (v) => { b.upper = v; }, "upper" + b.id, { placeholder: "none" }),
     formulaField("Grade of a block", () => b.grade, (v) => { b.grade = v; }, "grade" + b.id),
-    formulaField("Weight of a block", () => b.tonnes, (v) => { b.tonnes = v; }, "weight" + b.id, { hint: "Usually its tonnes." }),
+    b.destinations.length > 0 && formulaField("Weight of a block", () => b.tonnes, (v) => { b.tonnes = v; }, "weight" + b.id, { hint: "Usually its tonnes." }),
     section("The feed: blocks sent to", spec.destinations.map((d) => tick("destinations", d))), section("The feed: material taken by", spec.processes.map((p) => tick("processes", p))),
-    fed.length > 0 && section("What grade that material counts at", fed.map(counted)), copyButton()];
+    fed.length > 0 && section("What grade that material counts at", fed.map(counted("processes"))),
+    section("What reaches", spec.sinks.map((k) => tick("sinks", k))),
+    yields.length > 0 && section("Grade at the sink: followed from each block", yields.map(oneYield)),
+    flows.length > 0 && section("Grade at the sink: counted at one grade", h("div", { class: "hint flat", style: "margin-bottom:8px" }, "Each block's grade can't be followed past a stockpile, a split with other sinks, or a process that changes the material."), flows.map(counted("counts"))), copyButton()];
 }

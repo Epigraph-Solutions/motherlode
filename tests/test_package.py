@@ -71,6 +71,71 @@ def test_solve(home):
     assert (home / "runs" / "tiny" / "schedule.html").is_file()
 
 
+def sink_problem(lower=None, stored=False, split=False, move=False):
+    """The tiny mine selling ore at a port, with grades 1 to 5 and a target
+    there. ``stored``: through a stockpile. ``split``: some can go to a second
+    port. ``move``: with a truck leg in between."""
+    spec = network_spec.TEMPLATES["plain"](network_spec.load_pit("tiny"))
+    spec["solve"].update(highs="never", max_flow="ortools")
+    plant = next(d for d in spec["destinations"] if "r2" in d["use"])
+    plant["profit"] = "profit0"
+    spec["materials"] = [dict(id="m1", name="Ore", unit="t", capacity="inf" if stored else 0)]
+    spec["outputs"] = [dict(id="y1", destination=plant["id"], material="m1", **{"yield": "where(c0 > 0, 1000, 0)"})]
+    spec["sinks"] = [dict(id="s1", name="Port", price=1), dict(id="s2", name="Other port", price=1)]
+    spec["processes"] = [dict(id="p1", name="Ship", input="m1", outputs={}, sinks={"s1": 0.5}, value=10, use={}, limit=8000)]
+    if move:
+        spec["materials"].append(dict(id="m2", name="Ore at rail", unit="t", capacity=0))
+        spec["processes"] = [dict(id="p0", name="Truck", input="m1", outputs={"m2": 1}, sinks={}, value=0, use={}, limit=8000),
+                             dict(spec["processes"][0], input="m2")]
+    if split:
+        spec["processes"].append(dict(id="p2", name="Ship away", input="m1", outputs={}, sinks={"s2": 1}, value=9, use={}, limit=8000))
+    spec["blends"] = [dict(id="g1", name="Port grade", lower=lower, upper=None, grade="1 + x", tonnes="1000",
+                           destinations=[], processes={}, sinks=["s1"], yields={}, counts={})]
+    return spec
+
+
+def test_sink_grade_target(home):
+    """A grade target at a sink, followed from the blocks."""
+    pit = network_spec.load_pit("tiny")
+    free = solved(home, sink_problem(), "free")
+    tight = solved(home, sink_problem(lower=3.5), "tight")
+    for stage in ("lp", "schedule"):
+        blend = tight[stage]["blends"][0]
+        sold = tight[stage]["sinks"]["s1"]
+        assert sum(sold) > 0 and np.allclose(blend["tonnes"], sold, atol=1)  # weighted by what arrives
+        assert all(g is None or g >= 3.5 - 1e-3 for g in blend["grade"])
+        assert min(g for g in free[stage]["blends"][0]["grade"] if g is not None) < 3.4  # so it was needed
+    assert tight["lp"]["bound"] < free["lp"]["bound"]
+
+    def sources(**options):
+        problem, issues, _ = network_spec.compile_problem(sink_problem(lower=3.5, **options), pit)
+        assert not issues.errors
+        return problem.sources["g1"], [i["message"] for i in issues if "outside the limits" in i["message"]]
+
+    assert sources() == (dict(outputs=["y1"], processes=[]), [])
+    assert sources(move=True) == (dict(outputs=["y1"], processes=[]), [])  # only moved on the way
+    for options in (dict(stored=True), dict(split=True)):  # counted at the worst block's grade, 1
+        found, warned = sources(**options)
+        assert found == dict(outputs=[], processes=["p1"]) and len(warned) == 1
+
+    # A grade typed for what is stored, and one for blocks.
+    spec = sink_problem(lower=3.5, stored=True)
+    spec["blends"][0]["counts"] = {"p1": 4}
+    problem, issues, _ = network_spec.compile_problem(spec, pit)
+    assert not issues.errors and problem.network.blends[0].flows() == [(0, 4.0, 0.5)]
+    spec = sink_problem(lower=3.5)
+    spec["blends"][0]["yields"] = {"y1": "2 + x"}
+    problem, issues, _ = network_spec.compile_problem(spec, pit)
+    (_, grade, tonnes), = problem.network.blends[0].blocks
+    assert not issues.errors and grade.max() == 6 and tonnes.max() == 500
+    # Both ports together: nothing is split any more, but the shares differ.
+    spec = sink_problem(lower=3.5, split=True)
+    spec["blends"][0]["sinks"] = ["s1", "s2"]
+    assert network_spec.compile_problem(spec, pit)[0].sources["g1"]["processes"] == ["p1", "p2"]
+    spec["processes"][0]["sinks"]["s1"] = 1
+    assert network_spec.compile_problem(spec, pit)[0].sources["g1"] == dict(outputs=["y1"], processes=[])
+
+
 def test_pit_solver(home, monkeypatch):
     """Automatic uses the graphics card if it works, and otherwise OR-Tools."""
     spec = network_spec.TEMPLATES["plain"](network_spec.load_pit("tiny"))

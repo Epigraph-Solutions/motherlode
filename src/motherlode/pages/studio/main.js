@@ -37,7 +37,7 @@ function adopt(p, name) {  // start working on another problem
   redoStack = [];
   sel = null;
   result = null;
-  check = { issues: [], numbers: {}, size: null };
+  check = { issues: [], numbers: {}, size: null, sources: {} };
   savedName = name;
   savedJson = name ? JSON.stringify(spec) : "";
   openDrawer(busy());

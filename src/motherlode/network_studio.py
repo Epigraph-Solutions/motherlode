@@ -296,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
         ns.check_shape(spec)
         pit = load_pit(spec["pit"].get("instance"))
         problem, issues, numbers = ns.compile_problem(spec, pit)
-        self.send(dict(issues=list(issues), numbers=numbers, size=ns.problem_size(problem)))
+        self.send(dict(issues=list(issues), numbers=numbers, size=ns.problem_size(problem), sources=problem.sources))
 
     def solve(self, spec):
         ns.check_shape(spec)

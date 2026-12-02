@@ -135,7 +135,8 @@ class NetworkBlend:
     blocks sent to each destination in ``blocks`` (a list of ``(destination,
     grade (blocks,), tonnes (blocks,))``) plus the input of each process in
     ``processes`` (a list of ``(process, grade)``: its input material's
-    nominal grade). Each bound is a linear row, as in
+    nominal grade; or ``(process, grade, weight)``, for ``weight`` tonnes of
+    feed per tonne in). Each bound is a linear row, as in
     ``bz_stockpiles.BlendWindow``."""
 
     name: str
@@ -143,6 +144,10 @@ class NetworkBlend:
     processes: list = field(default_factory=list)
     lower: object = -np.inf
     upper: object = np.inf
+
+    def flows(self):
+        """``processes`` as ``(process, grade, weight)``."""
+        return [(*f, 1.0)[:3] for f in self.processes]
 
 
 @dataclass
@@ -225,9 +230,9 @@ class NetworkLP(bz.ScheduleLP):
                 y = sent[:, e, :]
                 tonnes[w] += y @ np.asarray(q, float)
                 metal[w] += y @ (np.asarray(q, float) * np.asarray(grade, float))
-            for p, grade in blend.processes:
-                tonnes[w] += x[p]
-                metal[w] += x[p] * grade
+            for p, grade, weight in blend.flows():
+                tonnes[w] += weight * x[p]
+                metal[w] += weight * x[p] * grade
         with np.errstate(invalid="ignore", divide="ignore"):
             return tonnes, np.where(tonnes > 1e-3, metal / tonnes, np.nan)
 
@@ -343,7 +348,7 @@ def _check(network, num_destinations, num_resources, num_periods):
                 "and it can't be stored: add a dump or sale process"
             )
     for w in network.blends:
-        for p, _ in w.processes:
+        for p, _, _ in w.flows():
             if not 0 <= p < P:
                 raise ValueError(f"blend {w.name}: no process {p}")
 
@@ -529,8 +534,8 @@ def build_network_lp(profit, block_arcs, uses, lower, upper, discount, network,
                 row = rows.new(("blend", w, t, sign), 0.0)
                 for e, grade, q in blend.blocks:
                     rows.blocks(row, t, e, sign * (np.asarray(grade, float) - bound) * np.asarray(q, float))
-                for p, grade in blend.processes:
-                    rows.flow(row, p * T + t, sign * (grade - bound))
+                for p, grade, weight in blend.flows():
+                    rows.flow(row, p * T + t, sign * weight * (grade - bound))
 
     # Each investment is built at most once.
     for i, inv in enumerate(net.investments):

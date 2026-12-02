@@ -30,6 +30,11 @@ solves them. A problem is a dict:
   ``tonnes``. A process' grade is a number, a formula, ``"worst"`` or
   ``"average"`` (of the blocks that fill its input, see
   ``bz_network.pile_grade_blends``).
+  ``sinks`` (ids) adds what reaches those sinks. Blocks whose material goes
+  straight there count at their own ``grade`` (or the formula ``yields`` has
+  for that output id); anything that passes a stockpile, splits with other
+  sinks or is changed on the way counts at one grade, ``counts`` ({process id:
+  grade}, as for ``processes``; ``"worst"`` if left out).
 - ``solve``: solver settings.
 
 Periods in a problem file count from 1. Anything given per period is one
@@ -428,6 +433,9 @@ class Problem:
     index: dict = field(default_factory=dict)  # kind -> {id: position}
     feed_resources: list = field(default_factory=lambda: [0])
     sinks: list = field(default_factory=list)  # (sink id, process, rate, price)
+    # Grade target id -> what its sinks' feed is made of: the outputs whose
+    # blocks are followed, and the processes counted at one grade.
+    sources: dict = field(default_factory=dict)
 
 
 class Issues(list):
@@ -480,13 +488,14 @@ def check_shape(spec):
         if len(set(ids)) != len(ids):
             raise ValueError(f"not a problem file: two {kind} share an id")
         for item in items:
-            for key in ("use", "outputs", "sinks") + (("processes",) if kind == "blends" else ()):
+            for key in ("processes", "yields", "counts") if kind == "blends" else ("use", "outputs", "sinks"):
                 if not isinstance(item.get(key) or {}, dict):
                     raise ValueError(f"not a problem file: {key} of {item['id']} must be a table")
             if kind == "blends":
-                listed = item.get("destinations") or []
-                if not isinstance(listed, list) or not all(isinstance(e, str) for e in listed):
-                    raise ValueError(f"not a problem file: destinations of {item['id']} must be a list")
+                for key in ("destinations", "sinks"):
+                    listed = item.get(key) or []
+                    if not isinstance(listed, list) or not all(isinstance(e, str) for e in listed):
+                        raise ValueError(f"not a problem file: {key} of {item['id']} must be a list")
 
 
 class _Compiler:
@@ -499,6 +508,7 @@ class _Compiler:
         self.formulas = Formulas(pit, p.get("fields") or [])
         self.T = self._whole(p.get("periods"), "periods", 1, 200)
         self.ratios = set()  # resources some blocks use a negative amount of
+        self.sources = {}  # what feeds each grade target's sinks
         self.numbers = {}  # formulas that gave one number, for the drawing
 
     def _whole(self, value, key, low, high):
@@ -629,7 +639,7 @@ class _Compiler:
             if capacity < 0:
                 issues.error(f"{self.name('materials', item)}: storage can't be negative", "materials", item["id"], "capacity")
             materials.append(bzn.Material(item.get("name") or item["id"], capacity=max(capacity, 0.0)))
-        outputs = []
+        outputs, output_ids = [], []
         for item in lists["outputs"]:
             e = self.ref("destinations", item.get("destination"), "Yield", "outputs", item["id"], "destination")
             m = self.ref("materials", item.get("material"), "Yield", "outputs", item["id"], "material")
@@ -643,6 +653,7 @@ class _Compiler:
             elif not made.any():
                 issues.warning(f"{what}: 0 for every block", "outputs", item["id"], "yield")
             outputs.append(bzn.Output(e, m, made))
+            output_ids.append(item["id"])
 
         # Processes.
         processes, sinks = [], []
@@ -709,7 +720,7 @@ class _Compiler:
             investments.append(bzn.Investment(item.get("name") or item["id"], 1 + r, added, capex, first - 1, last - 1))
 
         network = bzn.Network(materials, outputs, processes, investments)
-        self._blends(network, bzn)
+        self._blends(network, bzn, sinks, output_ids)
         self._flow_warnings(network, upper)
         self._open_early(uses, upper, tonnes, investments)
         self._minimums(lower, uses, processes)
@@ -717,6 +728,7 @@ class _Compiler:
             profit, uses, lower, upper, discount, network, [d.get("name") or d["id"] for d in lists["destinations"]],
             tonnes, grade, p.get("grade_label") or (str(p["grade"]) if grade is not None else ""),
             self._guess(profit, network), self.index, self._feed_resources(uses), sinks,
+            self.sources,
         )
         if not issues.errors:
             # The solver's own checks, for anything missed above.
@@ -727,8 +739,65 @@ class _Compiler:
                 issues.error(str(error)[:1].upper() + str(error)[1:])
         return problem
 
-    def _blends(self, network, bzn):
+    def _sink_sources(self, sids, network, sinks):
+        """What the feed of some sinks (counted together) is made of: ``[(output, weight)]``, blocks whose
+        grade is followed all the way, and ``[(process, weight)]``, flows that
+        count at one grade.
+
+        Blocks can be followed through a material if it can't be stored and
+        every process taking it passes the same share of it on to the sinks, so
+        what arrives in a period is that share of what the blocks made in it.
+        A process that only moves a material (one output, 1 for 1) is seen
+        through. Past a stockpile, a split with other sinks or a process that
+        changes the material, the grade of what arrives would depend on two
+        unknowns at once (the pooling problem), so it counts at one grade."""
+        processes, M = network.processes, len(network.materials)
+        direct = np.zeros(len(processes))
+        elsewhere = np.zeros(len(processes), bool)  # sends to other sinks
+        for s, k, share, _ in sinks:
+            if s in sids:
+                direct[k] += share
+            elsewhere[k] |= s not in sids and share > 0
+        known = {}
+
+        def moves(k):
+            """The material a process only moves its input to, or None."""
+            made = {m: r for m, r in processes[k].outputs.items() if r > 0}
+            if direct[k] > 0 or elsewhere[k] or len(made) != 1:
+                return None
+            (m, rate), = made.items()
+            return m if abs(rate - 1) < 1e-12 else None
+
+        def passed_on(k):
+            m = moves(k)
+            return direct[k] if m is None else share_of(m)
+
+        def share_of(m):
+            """The share of a material that reaches the sink, 0 if it can't be followed."""
+            if m not in known:
+                known[m] = 0.0  # for a loop of processes
+                takers = [k for k, q in enumerate(processes) if q.input == m]
+                shares = [passed_on(k) for k in takers]
+                if shares and network.materials[m].capacity <= 0 and np.ptp(shares) <= 1e-9 * max(shares):
+                    known[m] = float(shares[0])
+            return known[m]
+
+        for m in range(M):
+            share_of(m)
+        blocks = [(o, known[out.material]) for o, out in enumerate(network.outputs) if known[out.material] > 0]
+        flows = []
+        for k, q in enumerate(processes):
+            followed = known[q.input] > 0
+            weight = 0.0 if followed else direct[k]
+            if not (followed and moves(k) is not None):
+                weight += sum(rate * known[m] for m, rate in q.outputs.items())
+            if weight > 0:
+                flows.append((k, float(weight)))
+        return blocks, flows
+
+    def _blends(self, network, bzn, sinks, output_ids):
         lists, T = self.lists, self.T
+        process_ids = [q["id"] for q in lists["processes"]]
         for item in lists["blends"]:
             what, me = self.name("blends", item), ("blends", item["id"])
             lo = self.periods(item.get("lower"), f"{what} minimum", *me, "lower", -np.inf)
@@ -738,37 +807,69 @@ class _Compiler:
             if not (np.isfinite(lo).any() or np.isfinite(hi).any()):
                 self.issues.warning(f"{what} has no minimum or maximum, so it does nothing", *me, "lower")
             grade = self.blocks(item.get("grade"), f"{what} grade", *me, "grade")
-            mass = self.blocks(item.get("tonnes"), f"{what} tonnes", *me, "tonnes")
             fed = []
+            if item.get("destinations"):
+                mass = self.blocks(item.get("tonnes"), f"{what} tonnes", *me, "tonnes")
             for did in item.get("destinations") or []:
                 e = self.ref("destinations", did, what, *me, "destinations")
                 if e is not None:
                     fed.append((e, grade, mass))
+
+            own = {}
+
+            def grade_of(o):
+                """The grade of what blocks make as output ``o``."""
+                if o not in own:
+                    formula = (item.get("yields") or {}).get(output_ids[o])
+                    out = network.outputs[o]
+                    own[o] = grade if blank(formula) else self.blocks(
+                        formula, f"{what}: grade of {network.materials[out.material].name} from "
+                        f"{lists['destinations'][out.destination].get('name')}", *me, f"yields:{output_ids[o]}")
+                return own[o]
+
             lows, highs = [], []
-            for pid, setting in (item.get("processes") or {}).items():
-                k = self.ref("processes", pid, what, *me, "processes")
-                if k is None:
-                    continue
+
+            def count(k, setting, key, weight, yields):
+                """A process' input, at one grade."""
                 g_lo = g_hi = 0.0
                 if setting in ("worst", "average") or blank(setting):
                     process = network.processes[k]
-                    made = [o.tonnes for o in network.outputs if o.material == process.input]
+                    made = [(out.tonnes, grade_of(o) if yields else grade)
+                            for o, out in enumerate(network.outputs) if out.material == process.input]
                     made_by_process = any(process.input in q.outputs for q in network.processes)
-                    into = sum(made) if made else np.zeros(self.formulas.n)
-                    if made_by_process or not into.any():
+                    if made_by_process or not any(w.any() for w, _ in made):
                         self.issues.error(f"{what}: {process.name} isn't fed only by blocks, so type the grade of "
-                                          "what it takes", *me, f"processes:{pid}")
+                                          "what it takes", *me, f"{key}:{process_ids[k]}")
                     elif setting == "average":
-                        g_lo = g_hi = float(into @ grade / into.sum())
+                        g_lo = g_hi = float(sum(w @ g for w, g in made) / sum(w.sum() for w, _ in made))
                     else:
-                        g_lo, g_hi = float(grade[into > 0].min()), float(grade[into > 0].max())
+                        g_lo = float(min(g[w > 0].min() for w, g in made if w.any()))
+                        g_hi = float(max(g[w > 0].max() for w, g in made if w.any()))
                 else:
-                    g_lo = g_hi = self.number(setting, f"{what}: grade of {network.processes[k].name}", *me, f"processes:{pid}")
-                lows.append((k, g_lo))
-                highs.append((k, g_hi))
+                    g_lo = g_hi = self.number(setting, f"{what}: grade of {network.processes[k].name}", *me,
+                                              f"{key}:{process_ids[k]}")
+                lows.append((k, g_lo, weight))
+                highs.append((k, g_hi, weight))
+
+            for pid, setting in (item.get("processes") or {}).items():
+                k = self.ref("processes", pid, what, *me, "processes")
+                if k is not None:
+                    count(k, setting, "processes", 1.0, False)
+            sids = [sid for sid in item.get("sinks") or [] if self.ref("sinks", sid, what, *me, "sinks") is not None]
+            blocks, flows = self._sink_sources(set(sids), network, sinks) if sids else ([], [])
+            fed += [(network.outputs[o].destination, grade_of(o), share * network.outputs[o].tonnes) for o, share in blocks]
+            self.sources[item["id"]] = dict(outputs=[output_ids[o] for o, _ in blocks],
+                                            processes=[process_ids[k] for k, _ in flows])
+            for k, weight in flows:
+                count(k, (item.get("counts") or {}).get(process_ids[k]), "counts", weight, True)
             if not fed and not lows:
                 self.issues.warning(f"{what} isn't attached to anything", *me, "destinations")
                 continue
+            if not fed:  # no block's own grade counts
+                low, high = lo[np.isfinite(lo)], hi[np.isfinite(hi)]
+                if (len(low) and max(g for _, g, _ in lows) < low.min()) or (len(high) and min(g for _, g, _ in highs) > high.max()):
+                    self.issues.warning(f"{what}: everything in this feed counts at a grade outside the limits, so nothing "
+                                        "can be sent. Type a grade, or make what feeds it unable to be stored", *me, "lower")
             name = item.get("name") or item["id"]
             if lows == highs:
                 network.blends.append(bzn.NetworkBlend(name, fed, lows, lo, hi))

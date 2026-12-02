@@ -206,7 +206,7 @@ const label = (x, y, str, cls, anchor) => s("text", { x, y, class: cls, "text-an
 const same = (a, b) => !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
 
 function blendUsers(b) {
-  return new Set([...b.destinations.map((d) => "destinations/" + d), ...Object.keys(b.processes).map((p) => "processes/" + p)]);
+  return new Set([...b.destinations.map((d) => "destinations/" + d), ...Object.keys(b.processes).map((p) => "processes/" + p), ...b.sinks.map((k) => "sinks/" + k)]);
 }
 // Selecting a resource or a grade target fades everything it doesn't touch.
 function spotlight() {
@@ -336,11 +336,6 @@ function drawNode(n, lit) {
   } else if (kind === "destinations" || kind === "processes") {
     g.append(label(x + 19, y + 33, cut(item.name, 24), "t"), label(x + 19, y + 59, cut(captionOf(n), 25), "m"));
     if (opt) g.append(label(x, y + tall + 21, buildText(capital), "m cap"));
-    let k = 0;
-    for (const b of spec.blends) if (blendUsers(b).has(kind + "/" + id)) {
-      const dx = x + w - 16 - 17 * k++;
-      g.append(s("path", { d: `M${dx} ${y - 8}l8 8l-8 8l-8 -8Z`, fill: "var(--warn-mark)", stroke: "var(--canvas)", "stroke-width": 1.5 }, titled("Grade target: " + b.name)));
-    }
     const tags = boxes().filter((b) => b.stray && b.r.id in item.use).map((b) => b.r.name);
     if (tags.length) g.append(label(x + w, y + tall + 19, cut(tags.join(" · ").toUpperCase(), 26), "m", "end"));
   } else if (kind === "materials") {
@@ -366,6 +361,11 @@ function drawNode(n, lit) {
     const sub = r ? amount(now(r.sinks[id]), unit) : price ? `${fmt(price)}/${unit}` : "";
     g.append(label(cx, y + (sub ? 37 : 48), cut(item.name, 11), "t", "middle"));
     if (sub) g.append(label(cx, y + 62, cut(sub, 12), "m", "middle"));
+  }
+  let k = 0;
+  for (const b of spec.blends) if (blendUsers(b).has(kind + "/" + id)) {
+    const dx = x + w - 16 - 17 * k++;
+    g.append(s("path", { class: "target", d: `M${dx} ${y - 8}l8 8l-8 8l-8 -8Z`, fill: "var(--warn-mark)", stroke: "var(--canvas)", "stroke-width": 1.5 }, titled("Grade target: " + b.name)));
   }
   const bad = issuesOf(kind, id);
   if (bad.length) {
@@ -547,6 +547,11 @@ function addResource(name, upper) {
   spec.resources.push(r);
   return r;
 }
+function addBlend(name, more = {}) {
+  const b = { id: newId("g"), name: newName("blends", name), lower: null, upper: null, grade: spec.pit.grade || "", tonnes: blockTonnes(), destinations: [], processes: {}, sinks: [], yields: {}, counts: {}, ...more };
+  spec.blends.push(b);
+  return b;
+}
 function addInvestment(r) {
   const i = { id: newId("i"), name: newName("investments", r.name), resource: r.id, added: 100000, capex: 1000000, first: 1, last: numPeriods() };
   if (blank(r.upper)) r.upper = 0;
@@ -609,7 +614,10 @@ function removeItem(target) {
       spec.outputs = spec.outputs.filter((o) => o.material !== id);
       for (const p of spec.processes) { delete p.outputs[id]; if (p.input === id) p.input = null; }
     } else if (kind === "processes") for (const b of spec.blends) delete b.processes[id];
-    else if (kind === "sinks") for (const p of spec.processes) delete p.sinks[id];
+    else if (kind === "sinks") {
+      for (const p of spec.processes) delete p.sinks[id];
+      for (const b of spec.blends) b.sinks = b.sinks.filter((k) => k !== id);
+    }
     else if (kind === "resources") {
       for (const i of [...spec.destinations, ...spec.processes]) delete i.use[id];
       spec.investments = spec.investments.filter((i) => i.resource !== id);

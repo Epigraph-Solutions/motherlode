@@ -101,6 +101,9 @@ function boundsChart(rounds) {
     onpointerleave: () => { hideTip(); cross.setAttribute("visibility", "hidden"); } }));
   return h("div", { class: "chart", style: "max-width:600px" }, h("div", { class: "legend" }, h("span", {}, h("i", { style: "background:var(--s1)" }), "Best value found"), h("span", {}, h("i", { style: "background:var(--s2)" }), "Bound: no plan can beat this")), g);
 }
+// A grade target's charts: one, or one per limit.
+const gradeCharts = (r, i, title) => r.blends.filter((b) => b.name === i.name || b.name === i.name + " (min)" || b.name === i.name + " (max)")
+  .map((b) => barChart(title + b.name.slice(i.name.length), b.grade, { dots: true, limits: { lowest: b.lower, highest: b.upper } }));
 // Charts of the selected element, for the right panel.
 function resultsFor(kind, i) {
   const r = shown();
@@ -114,9 +117,10 @@ function resultsFor(kind, i) {
   }
   if (kind === "processes" && r.processes[i.id]) out.push(barChart("Taken in", r.processes[i.id], { unit: of(i.input) }));
   if (kind === "sinks" && r.sinks[i.id]) out.push(barChart("Received", r.sinks[i.id], { unit: of(spec.processes.find((p) => i.id in p.sinks)?.input) }));
+  if (kind === "sinks") for (const b of spec.blends) if (b.sinks.includes(i.id)) out.push(...gradeCharts(r, b, b.name));
   if (kind === "resources" && r.resources[i.id]) out.push(barChart("Used, with its limit", r.resources[i.id], { unit, name: "used", limits: { limit: r.limits[i.id] } }));
   if (kind === "investments" && r.builds[i.id]) out.push(barChart("Share built", r.builds[i.id]));
-  if (kind === "blends") for (const b of r.blends) if (b.name === i.name || b.name.startsWith(i.name + " (")) out.push(barChart("Average grade" + b.name.slice(i.name.length), b.grade, { dots: true, limits: { lowest: b.lower, highest: b.upper } }));
+  if (kind === "blends") out.push(...gradeCharts(r, i, "Average grade"));
   return out.length ? h("div", { class: "card results" }, out) : null;
 }
 

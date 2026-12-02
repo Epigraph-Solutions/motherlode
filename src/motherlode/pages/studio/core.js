@@ -110,7 +110,7 @@ let savedName = null, savedJson = "";
 // What is selected: {kind, id}, a process' connection {kind: "link",
 // process, to: "input" | "outputs" | "sinks", id}, or null.
 let sel = null;
-let check = { issues: [], numbers: {}, size: null };
+let check = { issues: [], numbers: {}, size: null, sources: {} };
 let undoStack = [], redoStack = [], lastKey = null, lastTime = 0;
 // The run shown: {run, data, stage, period (0: all), show, stale}.
 let result = null;
@@ -146,7 +146,7 @@ function normalise(p) {  // fill in what a file may leave out
   if (!["auto", "ortools", "gpu"].includes(p.solve.max_flow)) p.solve.max_flow = "auto";  // a solver since removed
   for (const d of p.destinations) d.use = d.use || {};
   for (const x of p.processes) for (const k of ["use", "outputs", "sinks"]) x[k] = x[k] || {};
-  for (const b of p.blends) { b.destinations = b.destinations || []; b.processes = b.processes || {}; }
+  for (const b of p.blends) { b.destinations = b.destinations || []; b.processes = b.processes || {}; b.sinks = b.sinks || []; b.yields = b.yields || {}; b.counts = b.counts || {}; }
   return p;
 }
 function linkExists(l) {
@@ -219,7 +219,11 @@ async function runCheck() {
   try { found = await api("/api/check", spec); }
   catch (e) { found = { ...check, issues: [{ level: "error", message: e.message }] }; }
   if (n !== checkNumber) return;  // a newer check is on its way
+  const was = sel?.kind === "blends" && JSON.stringify(check.sources?.[sel.id]);
   check = found;
+  // What feeds a grade target's sinks is shown in its panel (unless it is being typed in).
+  const el = document.activeElement, typing = $("#right").contains(el) && (el.tagName === "TEXTAREA" || el.type === "text");
+  if (sel?.kind === "blends" && !typing && was !== JSON.stringify(check.sources?.[sel.id])) renderRight();
   draw();
   renderLeft();
   renderTop();
