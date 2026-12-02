@@ -148,6 +148,27 @@ def test_optional_destination(home):
     assert nothing["value"] == 0 and not any(nothing["mined"])
 
 
+def test_rounding_before_opening():
+    """A block the LP splits between an open plant and one that opens later
+    needn't wait for the opening: it can go to the open plant before."""
+    from motherlode import rounding
+
+    T, profit = 3, np.array([[5.0, 6.0], [5.0, 6.0]])
+    uses = [np.array([[1.0, 1.0], [0.0, 0.0]]), np.array([[0.0, 0.0], [1.0, 1.0]])]
+    upper = np.array([[1.0, 1.0, 1.0], [0.0, 0.0, 1.0]])
+    sent = np.zeros((T, 2, 2))
+    sent[0, 0, 0], sent[2, 1, 0] = 0.5, 0.5  # block 0: half now, half when the second plant opens
+    sent[1, 0, 1], sent[2, 1, 1] = 0.5, 0.5
+    mix, mixes, phase, _ = rounding.destination_mix(sent, profit, uses, upper)
+    assert phase[0] == phase[1] != phase[2]
+    assert np.allclose(mixes[phase[0]], [[1, 0], [1, 0]]) and np.allclose(mixes[phase[2]], [[0, 1], [0, 1]])
+    schedule = rounding.best_schedule(
+        np.cumsum(sent.sum(axis=1), axis=0), sent, profit, uses, np.full((2, T), -np.inf), upper,
+        0.5 ** np.arange(T), np.zeros((0, 2), dtype=np.int64), np.zeros(2), log=None)
+    assert sorted(schedule.period) == [0, 1]
+    assert np.allclose(schedule.split[:, 0], 1)
+
+
 def test_destination_open_early(home):
     """Blocks that use none of what is built are pointed out."""
     pit = network_spec.load_pit("tiny")

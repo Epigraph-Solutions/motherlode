@@ -19,7 +19,8 @@ tie-breaks, with and without bumping, and keeping the best is cheap and
 usually helps.
 
 For PCPSP each block's destination split is a decision too. During the walk a
-block is charged its LP destination mix; once every block has a period, one
+block is charged its LP destination mix (of that period's phase, if plants open
+over time: ``destination_mix``); once every block has a period, one
 small LP per period re-optimises the splits (the LP mix is feasible for it, so
 this only improves the value).
 
@@ -36,6 +37,7 @@ solved:
 """
 
 import functools
+import itertools
 import os
 import pickle
 from dataclasses import dataclass
@@ -325,21 +327,23 @@ def check_schedule(period, split, profit, uses, lower, upper, discount, block_ar
 
 
 def toposort(order, q, upper, block_arcs_csr, T, rtol=1e-9, value=None, discount=None,
-             score=None, bump=False, dest_use=None, dest_value=None):
+             score=None, bump=False, dest_use=None, dest_value=None, phase=None, release=None):
     """The greedy pass: each block in ``order`` goes to the earliest period at
     or after its predecessors' with room for its resource use ``q[:, b]`` (the
-    LP's destination mix). Returns ``(period, rank, choice)``, where
-    ``choice[b]`` is -1 if the block went at its mix, or the destination it
-    was sent to whole.
+    LP's destination mix). With ``phase`` (see ``destination_mix``) the mix
+    depends on the period: ``q[phase[t], :, b]``, worth ``value[phase[t],
+    b]``. With ``release``, no block goes before its ``release[b]`` (a block's
+    must be no earlier than its predecessors'). Returns ``(period, rank, choice)``, where ``choice[b]`` is -1 if the
+    block went at its mix, or the destination it was sent to whole.
 
     Options (each needs ``value``, the undiscounted value at the mix, and
     ``discount``):
 
     - ``dest_use`` ``(E, R, nB)`` and ``dest_value`` ``(E, nB)`` (PCPSP): when
       the mix doesn't fit in the earliest allowed period, the block may go
-      there whole to any destination with room (a full mill can push ore to a
-      stockpile or leach pad), if that is worth more, discounted, than waiting
-      for room for the mix.
+      whole to any destination with room, then or in a later period before
+      the mix fits (a full mill can push ore to a stockpile or leach pad), if
+      that is worth more, discounted, than waiting for room for the mix.
     - ``bump`` with ``score``: when a block still doesn't fit, blocks already
       placed in that period that nothing placed depends on, and that score
       lower (value per tonne unlocked), can be evicted to make room. They are
@@ -353,8 +357,12 @@ def toposort(order, q, upper, block_arcs_csr, T, rtol=1e-9, value=None, discount
     """
     import heapq
 
-    nB = q.shape[1]
-    R = q.shape[0]
+    if phase is None:
+        q = q[None]
+        value = None if value is None else value[None]
+        phase = np.zeros(T, dtype=np.int64)
+    phase = [int(k) for k in phase] + [0]  # phase[T]: never
+    K, R, nB = q.shape
     indptr, indices = block_arcs_csr.indptr, block_arcs_csr.indices
     period = np.full(nB, -1, dtype=np.int64)
     rank = np.full(nB, -1, dtype=np.int64)
@@ -375,23 +383,25 @@ def toposort(order, q, upper, block_arcs_csr, T, rtol=1e-9, value=None, discount
         E = dest_use.shape[0]
         dest_value = np.asarray(dest_value)
     qcur = [None] * nB  # resource use of each placed block
+    qmix = [None] * nB  # its use at its mix in each phase, or the same whole use in all
     k = 0
 
     def fits(t, qb):
         u, c = used[t], cap[t]
         return all(u[r] + qb[r] <= c[r] for r in range(R))
 
-    def first_fit(t, qb):
-        while t < T and not fits(t, qb):
+    def first_fit(t, qk):
+        while t < T and not fits(t, qk[phase[t]]):
             t += 1
         return t
 
-    def place(b, t, qb, how=-1):
+    def place(b, t, qk, how=-1):
         nonlocal k
         period[b] = t
         rank[b] = k
         choice[b] = how
-        qcur[b] = qb
+        qb = qk[phase[t]]
+        qcur[b], qmix[b] = qb, qk
         k += 1
         u = used[t]
         for r in range(R):
@@ -412,11 +422,14 @@ def toposort(order, q, upper, block_arcs_csr, T, rtol=1e-9, value=None, discount
             if dependents[a] == 0:
                 heapq.heappush(leaves[period[a]], (score[a], a))
 
-    def try_bump(b, t, qb):
+    def worth(b, t):
+        return value[phase[t]][b] * discount[t]
+
+    def try_bump(b, t, qk):
         """Make room for ``b`` in period ``t`` by evicting cheaper leaves;
         keep it only if it pays. Returns True if ``b`` was placed."""
-        later = first_fit(t + 1, qb)
-        baseline = value[b] * discount[later]
+        qb = qk[phase[t]]
+        baseline = worth(b, first_fit(t + 1, qk))
         heap, popped, evicted = leaves[t], [], []
         u, c = used[t], cap[t]
         over = [r for r in range(R) if u[r] + qb[r] > c[r]]
@@ -440,17 +453,17 @@ def toposort(order, q, upper, block_arcs_csr, T, rtol=1e-9, value=None, discount
                 heapq.heappush(heap, item)
             return False
         # Tentatively evict, place b, and re-place the evicted blocks later.
-        saved = {e: (period[e], qcur[e], choice[e]) for e in evicted}
+        saved = {e: (period[e], qmix[e], choice[e]) for e in evicted}
         for e in evicted:
             remove(e)
-        place(b, t, qb)
-        gain = value[b] * discount[t] - baseline
+        place(b, t, qk)
+        gain = worth(b, t) - baseline
         replaced = {}
         for e in evicted:
             q_e = saved[e][1]
             t_e = first_fit(t + 1, q_e)
             replaced[e] = t_e
-            gain += value[e] * (discount[t_e] - discount[t])
+            gain += worth(e, t_e) - worth(e, t)
             if t_e < T:
                 place(e, t_e, q_e, saved[e][2])
         if gain > 1e-9 * abs(baseline) + 1e-9:
@@ -472,8 +485,8 @@ def toposort(order, q, upper, block_arcs_csr, T, rtol=1e-9, value=None, discount
                 heapq.heappush(heap, item)
         return False
 
-    qs = q[:, order].T.tolist()
-    for b, qb in zip(order.tolist(), qs):
+    qs = q[:, :, order].transpose(2, 0, 1).tolist()  # block, phase, resource
+    for b, qk in zip(order.tolist(), qs):
         start, end = indptr[b], indptr[b + 1]
         t = 0
         if end > start:
@@ -481,25 +494,34 @@ def toposort(order, q, upper, block_arcs_csr, T, rtol=1e-9, value=None, discount
             if (pp < 0).any():
                 continue
             t = int(pp.max())
-        if fits(t, qb):
-            place(b, t, qb)
+        if release is not None:
+            t = max(t, int(release[b]))
+        if fits(t, qk[phase[t]]):
+            place(b, t, qk)
             continue
+        later = first_fit(t + 1, qk)
         if dynamic:
-            # Send it whole somewhere with room now, if that beats waiting.
-            best_e, best_v = -1, value[b] * discount[first_fit(t + 1, qb)]
+            # Send it whole somewhere with room, now or later, if that beats
+            # waiting for the mix to fit.
+            best_e, best_t, best_v = -1, later, worth(b, later)
             for e in range(E):
-                q_e = dest_use[e, :, b].tolist()
-                v_e = float(dest_value[e, b]) * discount[t]
-                if v_e > best_v and fits(t, q_e):
-                    best_e, best_v = e, v_e
-            if best_e >= 0:
-                place(b, t, dest_use[best_e, :, b].tolist(), best_e)
+                v, q_e = float(dest_value[e, b]), None
+                for t_e in range(t, later if v > 0 else t + 1):
+                    if v * discount[t_e] <= best_v:
+                        break
+                    q_e = q_e or dest_use[e, :, b].tolist()
+                    if fits(t_e, q_e):
+                        best_e, best_t, best_v = e, t_e, v * discount[t_e]
+                        break
+            if best_e >= 0 and best_t == t:
+                place(b, t, [dest_use[best_e, :, b].tolist()] * K, best_e)
                 continue
-        if bump and value[b] > 0 and try_bump(b, t, qb):
+        if bump and value[phase[t]][b] > 0 and try_bump(b, t, qk):
             continue
-        t = first_fit(t + 1, qb)
-        if t < T:
-            place(b, t, qb)
+        if dynamic and best_e >= 0:
+            place(b, best_t, [dest_use[best_e, :, b].tolist()] * K, best_e)
+        elif later < T:
+            place(b, later, qk)
     return period, rank, choice
 
 
@@ -664,9 +686,10 @@ def _run_variant(spec, shared, levels, rng=None):
     period, rank, choice = toposort(
         order, shared["q"], shared["upper"], shared["csr"], T,
         value=shared["mixed_value"], discount=shared["discount"], score=shared["density"],
-        bump=spec["bump"], dest_use=shared["dest_use"], dest_value=shared["dest_value"],
+        bump=spec["bump"], dest_use=shared["dest_use"], dest_value=shared["dest_value"], phase=shared["phase"],
+        release=spec["release"],
     )
-    split = shared["mix"].copy()
+    split = shared["mixes"][shared["phase"][np.maximum(period, 0)], np.arange(len(period))]
     whole = choice >= 0
     split[whole] = 0.0
     split[whole, choice[whole]] = 1.0
@@ -725,46 +748,76 @@ def best_split(period, mix, profit, uses, lower, upper, discount):
 
 
 def destination_mix(sent, profit, uses, upper, dust=1e-3):
-    """Each block's destination mix in the LP, ``(nB, E)`` (its best
-    destination if barely dug), without what no period has room for, and
-    ``open_ever`` ``(nB, E)``: whether a block could go to a destination in
-    any period.
+    """Each block's destination mix in the LP, by phase.
 
     A destination is closed to a block in the periods when a resource it
-    needs there has limit 0 (a plant not built yet). An LP solved to a
-    tolerance sends specks of blocks there all the same, and a speck is
-    enough to leave a block without room. So a destination that is always
-    closed to a block drops out of its mix, and one that is sometimes closed
-    drops out if its share is below ``dust``. A resource some blocks use
-    negatively is a ratio, not a capacity, and closes nothing."""
-    E, nB = profit.shape[1], profit.shape[0]
-    closed_ever, closed_always = np.zeros((nB, E), bool), np.zeros((nB, E), bool)
-    for r in np.flatnonzero((upper <= 0).any(axis=1)):
-        if any((uses[e][r] < 0).any() for e in range(E)):
-            continue
-        for e in range(E):
-            needs = uses[e][r] > 0
-            closed_ever[:, e] |= needs
-            if (upper[r] <= 0).all():
-                closed_always[:, e] |= needs
-    open_ever = ~closed_always
-    total = sent.sum(axis=0)  # (E, nB)
-    dug_total = total.sum(axis=0)
-    best = np.eye(E)[np.where(open_ever, profit, -np.inf).argmax(axis=1)]
-    mix = np.where(dug_total[:, None] > 1e-6, (total / np.maximum(dug_total, 1e-12)).T, best)
-    drop = closed_always | (closed_ever & (mix < dust))
-    touched = np.flatnonzero((drop & (mix != 0)).any(axis=1))
-    if len(touched):
-        kept = np.where(drop, 0.0, mix.clip(min=0.0))[touched]
+    needs there has limit 0 (a plant not built yet). The periods with the
+    same resources closed are a phase. A block's mix over the whole LP can
+    only be used in a phase where all of it is open: it would leave a block
+    that the LP sends to a plant half before and half after an expansion
+    waiting for the expansion, with everything below it. So each phase has
+    its own mix: the LP's in that phase's periods if it digs a fair share of
+    the block then, else its mix over all periods with what is closed sent to
+    the block's best open destination. Specks an LP solved to a tolerance
+    sends to closed destinations (less than ``dust``) are dropped. A resource
+    some blocks use negatively is a ratio, not a capacity, and closes nothing.
+
+    Returns the mix over all periods ``(nB, E)`` (a block's best destination
+    if barely dug), the mixes by phase ``(phases, nB, E)``, each period's
+    phase ``(T,)``, and whether a block could go to a destination in any
+    period ``(nB, E)``."""
+    (nB, E), T = profit.shape, upper.shape[1]
+    shuts = [r for r in np.flatnonzero((upper <= 0).any(axis=1)) if not any((u[r] < 0).any() for u in uses)]
+    patterns, phase = np.unique(upper[shuts] <= 0, axis=1, return_inverse=True)  # one column per phase
+    phase = np.ravel(phase)
+    if not shuts:
+        patterns, phase = np.zeros((0, 1), bool), np.zeros(T, dtype=np.int64)
+    K = patterns.shape[1]
+    closed = np.zeros((K, nB, E), bool)
+    for k in range(K):
+        for r in np.asarray(shuts, dtype=np.int64)[patterns[:, k]]:
+            for e in range(E):
+                closed[k, :, e] |= uses[e][r] > 0
+    open_ever = ~closed.all(axis=0)
+
+    def best_of(allowed):
+        return np.eye(E)[np.where(allowed, profit, -np.inf).argmax(axis=1)]
+
+    def clean(mix, shut):
+        """``mix`` without what is ``shut``: specks dropped, the rest of it
+        sent to the best open destination."""
+        rows = np.flatnonzero((shut & (mix != 0)).any(axis=1))
+        if not len(rows):
+            return mix
+        mix, part, off = mix.copy(), mix[rows].clip(min=0.0), shut[rows]
+        kept = np.where(off, 0.0, part)
+        lost = part.sum(axis=1) - kept.sum(axis=1)
+        kept += np.where(lost > dust, lost, 0.0)[:, None] * best_of(~shut)[rows]
         share = kept.sum(axis=1, keepdims=True)
-        mix[touched] = np.where(share > dust, kept / np.maximum(share, 1e-12), best[touched])
-    return mix, open_ever
+        new = np.where(share > dust, kept / np.maximum(share, 1e-12), best_of(~shut)[rows])
+        mix[rows] = np.where(off.all(axis=1)[:, None], mix[rows], new)  # nothing open: it can't go
+        return mix
+
+    total = sent.sum(axis=0).T  # (nB, E)
+    dug = total.sum(axis=1)
+    mix = np.where(dug[:, None] > 1e-6, total / np.maximum(dug, 1e-12)[:, None], best_of(open_ever))
+    mix = clean(mix, ~open_ever)
+    if K == 1:
+        return mix, mix[None], phase, open_ever
+    mixes = np.empty((K, nB, E))
+    for k in range(K):
+        part = sent[phase == k].sum(axis=0).T
+        amount = part.sum(axis=1)
+        own = amount > 0.05 * np.maximum(dug, 1e-6)
+        mixes[k] = clean(np.where(own[:, None], part / np.maximum(amount, 1e-12)[:, None], mix), closed[k])
+    return mix, mixes, phase, open_ever
 
 
 def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
                   restarts=0, workers=None, spill_dir=None, log=print):
-    """Run TopoSort with the expected-time priority, with three tie-breaks and with or without bumping, every pass
-    followed by the post-passes of ``improve``; then ``restarts`` randomised
+    """Run TopoSort with the expected-time priority, with three tie-breaks and
+    with or without bumping (and, if a limit changes over time, with or
+    without holding blocks back to their LP start), every pass followed by the post-passes of ``improve``; then ``restarts`` randomised
     passes of the best few variants, in parallel worker processes. Returns
     the most valuable schedule (with every variant's value in ``variants``),
     or ``None`` if no variant is feasible.
@@ -780,7 +833,7 @@ def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
     csr, succs = _arc_graph(arcs, nB)
 
     # The LP's destination mix per block (its best destination if barely dug).
-    mix, open_ever = destination_mix(sent, profit, uses, upper)
+    mix, mixes, phase, open_ever = destination_mix(sent, profit, uses, upper)
     q = sum(uses[e] * mix[:, e][None, :] for e in range(E))  # (R, nB)
 
     expected = monotone((1.0 - X).sum(axis=0), levels)
@@ -816,8 +869,9 @@ def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
         log(f"  successor values and densities for {int(members.sum()):,} blocks [{perf_counter() - start:.1f}s]")
 
     shared = dict(
-        q=q, upper=upper, csr=csr, succs=succs, discount=discount, mixed_value=(mix * profit).sum(axis=1),
-        density=density, mix=mix, profit=profit, uses=uses, block_arcs=arcs,
+        q=np.stack([sum(uses[e] * m[:, e][None, :] for e in range(E)) for m in mixes]), phase=phase,
+        upper=upper, csr=csr, succs=succs, discount=discount, mixed_value=(mixes * profit).sum(axis=2),
+        density=density, mixes=mixes, profit=profit, uses=uses, block_arcs=arcs,
         dest_use=np.stack(uses) if E > 1 else None, dest_value=profit.T if E > 1 else None,
         allowed=X[-1] > 1e-6,
     )
@@ -825,13 +879,22 @@ def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
     # value per tonne), each with and without bumping. The final tie-break,
     # higher blocks first, keeps every order consistent with the slopes.
     specs = []
-    for name, priority, candidates, noise in priorities:
+    # If a limit changes over time (a plant opens), also with no block before
+    # the LP starts on it. With mining to spare before the opening, digging
+    # everything as early as it fits strips waste years too soon, and lower
+    # ore takes the mill. (Blocks above one start no later, so this stays
+    # consistent with the slopes.)
+    releases = [("", None)]
+    if (upper != upper[:, :1]).any():
+        started = X >= 0.01
+        releases.append((", LP start", np.where(started.any(axis=0), started.argmax(axis=0), 0)))
+    for (name, priority, candidates, noise), (held, release) in itertools.product(priorities, releases):
         for tie, label in ((None, ""), ("unlocked", ", successor value"), ("density", ", value per tonne")):
             for bump in (False, True):
                 specs.append(dict(
-                    name=name + label + (", bumping" if bump else ""), priority=priority, expected=expected,
+                    name=name + held + label + (", bumping" if bump else ""), priority=priority, expected=expected,
                     z=z, candidates=candidates, tie=tie, unlocked=unlocked, density=density, bump=bump,
-                    noise=noise,
+                    noise=noise, release=release,
                 ))
 
     results, best_schedule_ = [], None
