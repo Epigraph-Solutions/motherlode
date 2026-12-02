@@ -1,11 +1,14 @@
 """Checks that the installed program works, on a mine small enough to write here."""
 
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import urllib.request
+import zipfile
 
 import numpy as np
 import pytest
@@ -244,6 +247,103 @@ def test_destination_open_early(home):
     assert len(warnings()) == 1
 
 
+def pit_files(home):
+    folder = home / "data" / "minelib" / "tiny"
+    return {e: (folder / f"tiny{e}").read_bytes() for e in (".blocks", ".prec", ".pcpsp")}
+
+
+def add(files, name="mine", upload="0" * 32):
+    """Upload {file name: contents} and make them a pit."""
+    from motherlode import add_pit
+
+    for file, data in files.items():
+        add_pit.receive(upload, file, io.BytesIO(data), len(data))
+    return add_pit.finish(upload, name)
+
+
+def zipped(files):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return out.getvalue()
+
+
+def test_add_pit(home):
+    """Plain files, zip files in folders, and no model."""
+    files = pit_files(home)
+    out = add({f"Any Name{e}": data for e, data in files.items()})
+    assert out["name"] == "mine" and out["blocks"] == 75 and out["model"] and out["periods"] == 4 and not out["warnings"]
+    pit = network_spec.load_pit("mine")
+    assert np.array_equal(pit.model.profit, network_spec.load_pit("tiny").model.profit)
+
+    archive = zipped({"x/mine.blocks": files[".blocks"], "../../evil.prec": files[".prec"], "readme.txt": b"hello",
+                      "/abs/mine.pcpsp": files[".pcpsp"]})
+    assert add({"mine.files.zip": archive}, "zipped")["model"]
+    assert sorted(f.name for f in (home / "data/minelib/zipped").iterdir()) == ["zipped.blocks", "zipped.pcpsp", "zipped.prec"]
+    assert not list(home.rglob("evil*"))
+
+    out = add({"a.blocks": files[".blocks"], "a.prec": files[".prec"]}, "bare")
+    assert not out["model"] and "Blank" in out["warnings"][0]
+    assert {i["name"] for i in network_spec.list_instances()} == {"tiny", "mine", "zipped", "bare"}
+
+    # z counting downwards.
+    flipped = "\n".join(" ".join([*p[:3], str(9 - int(p[3])), *p[4:]]) for p in map(str.split, files[".blocks"].decode().splitlines()))
+    assert "downwards" in add({"a.blocks": flipped.encode(), "a.prec": files[".prec"]}, "down")["warnings"][0]
+
+
+@pytest.mark.parametrize("change, says", [
+    ({".prec": None}, "The .prec file is missing"),
+    ({".blocks": None}, "The .blocks file is missing"),
+    ({".blocks": b"0 0 0\n"}, "The .blocks file, line 1"),
+    ({".blocks": b"0 0 0 zero\n"}, "The .blocks file can't be read"),
+    ({".blocks": b"0 0 0 nan\n"}, "isn't a number"),
+    ({".blocks": b"\xff\xfe\x00"}, "isn't a text file"),
+    ({".blocks": b"5 0 0 1\n"}, "block ids are not"),
+    ({".prec": b"0 1 9999\n"}, "out of range"),
+    ({".prec": b"0 -2 1\n"}, "negative number"),
+    ({".prec": b"0 1 1\n1 1 0\n"}, "in a circle"),
+    ({".prec": b"0 1 0\n"}, "in a circle"),
+    ({".prec": b"these are not numbers\n"}, "The .prec file"),
+    ({".pcpsp": b"TYPE: PCPSP\n"}, "The .pcpsp file can't be read"),
+    ({".pcpsp": b"NAME: a\nTYPE: CPIT\nNBLOCKS: 0\n"}, "another kind of problem"),
+    ({".pcpsp": b"NAME: a\nTYPE: PCPSP\nNBLOCKS: 1\nOBJECTIVE_FUNCTION:\n0 5\n"}, "same pit"),
+    ({".zip": b"not a zip"}, "can't be unpacked"),
+    ({".zip": zipped({"notes.txt": b"hi"})}, "no MineLib files"),
+    ({".exe": b"x"}, "isn't a MineLib file"),
+])
+def test_add_pit_refused(home, change, says):
+    """Files that can't be used are explained, and leave nothing behind."""
+    files = {f"a{e}": d for e, d in {**pit_files(home), **change}.items() if d is not None}
+    with pytest.raises(ValueError, match=re.escape(says)):
+        add(files)
+    assert sorted(f.name for f in (home / "data/minelib").iterdir() if f.name != ".adding") == ["tiny"]
+    assert not list((home / "data/minelib/.adding").glob("*"))
+
+
+def test_add_pit_names(home, monkeypatch):
+    from motherlode import add_pit
+
+    files = {f"a{e}": d for e, d in pit_files(home).items()}
+    with pytest.raises(ValueError, match="already a pit"):
+        add(files, "TINY")
+    with pytest.raises(ValueError, match="two .blocks"):
+        add({**files, "b.blocks": files["a.blocks"]})
+    with pytest.raises(ValueError, match="Bad upload"):
+        add(files, upload="../../../etc")
+    # Cancelled before the check, and while it is being checked.
+    add_pit.receive("2" * 32, "a.blocks", io.BytesIO(files["a.blocks"]), len(files["a.blocks"]))
+    add_pit.cancel("2" * 32)
+    with pytest.raises(ValueError, match="No files arrived"):
+        add_pit.finish("2" * 32, "gone")
+    check = add_pit._check
+    monkeypatch.setattr(add_pit, "_check", lambda folder: (add_pit.cancel("0" * 32), check(folder))[1])
+    assert add(files, "late")["blocks"] == 75
+    assert network_spec.load_pit("late").num_blocks == 75
+    with pytest.raises(ValueError, match="stopped part way"):
+        add_pit.receive("1" * 32, "a.blocks", io.BytesIO(b"short"), 100)
+
+
 def test_page(home):
     """The command serves the page, all its files, and the mine."""
     port = 18765
@@ -260,6 +360,25 @@ def test_page(home):
         for name in ("style.css", "core.js", "draw.js", "panels.js", "results.js", "main.js"):
             assert f"/studio/{name}" in page and get(f"/studio/{name}")
         assert [i["name"] for i in json.loads(get("/api/instances"))["instances"]] == ["tiny"]
+
+        def post(path, body, kind="application/json", **headers):
+            request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", body, {"Content-Type": kind, **headers})
+            try:
+                with urllib.request.urlopen(request, timeout=60) as answer:
+                    return answer.status, json.loads(answer.read())
+            except urllib.error.HTTPError as error:
+                return error.code, json.loads(error.read())
+
+        upload = "a" * 32
+        for ending, data in pit_files(home).items():
+            path = f"/api/pit/upload?upload={upload}&file=x{ending}"
+            assert post(path, data, "text/plain")[0] == 415
+            assert post(path, data, "application/octet-stream", Origin="http://evil.example")[0] == 403
+            assert post(path, data, "application/octet-stream") == (200, {})
+        assert post("/api/pit/add", json.dumps(dict(upload=upload, name="../up")).encode())[0] == 400
+        status, out = post("/api/pit/add", json.dumps(dict(upload=upload, name="sent")).encode())
+        assert status == 200 and out["blocks"] == 75
+        assert {i["name"] for i in json.loads(get("/api/instances"))["instances"]} == {"tiny", "sent"}
     finally:
         server.terminate()
         server.wait(20)

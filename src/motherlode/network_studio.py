@@ -23,6 +23,7 @@ from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from motherlode import add_pit
 from motherlode import network_spec as ns
 from motherlode import paths
 
@@ -221,6 +222,10 @@ class Handler(BaseHTTPRequestHandler):
         }, query)
 
     def do_POST(self):
+        if urlsplit(self.path).path == "/api/pit/upload":
+            query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            self.handle_request({"/api/pit/upload": self.pit_upload}, lambda: query)
+            return
         def body():
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 raise Refused("Expected JSON", 415)
@@ -231,6 +236,7 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_request({
             "/api/save": self.save, "/api/formula": self.formula, "/api/check": self.check,
             "/api/solve": self.solve, "/api/stop": lambda b: (solver.stop(), self.send(solver.state())),
+            "/api/pit/add": self.pit_add, "/api/pit/cancel": lambda b: (add_pit.cancel(b.get("upload")), self.send({})),
         }, body)
 
     # ----------------------------------------------------------------
@@ -251,6 +257,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def instance(self, q):
         self.send(ns.describe_pit(load_pit(q.get("name"))))
+
+    def pit_upload(self, q):
+        """One file of a pit being added, as the request's body."""
+        if self.headers.get("Content-Type", "") != "application/octet-stream":
+            raise Refused("Expected a file", 415)
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            raise Refused(f"{q.get('file')} is empty")
+        add_pit.receive(q.get("upload"), q.get("file"), self.rfile, length)
+        self.send({})
+
+    def pit_add(self, b):
+        out = add_pit.finish(b.get("upload"), safe_name(b.get("name")))
+        with load_lock:
+            _load.cache_clear()
+        self.send(out)
 
     def template(self, q):
         kind = q.get("kind", "plain")

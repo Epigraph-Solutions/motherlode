@@ -269,6 +269,16 @@ dialog .list { margin-top: 10px; }
 .choice button { border: 1px solid var(--line); background: var(--raised); border-radius: 10px; padding: 9px 12px; text-align: left; }
 .choice button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-wash); }
 .choice b { display: block; font-weight: 500; }
+.drop { display: block; width: 100%; border: 1.5px dashed var(--line); background: var(--raised); border-radius: 10px; padding: 18px 14px; text-align: center; }
+.drop:hover:not(:disabled), .drop.over { border-color: var(--accent); background: var(--accent-wash); }
+.drop:disabled { opacity: .5; cursor: default; }
+.drop b { display: block; font-weight: 500; }
+.drop small, .fileline small { color: var(--muted); }
+.fileline { display: flex; align-items: center; gap: 8px; padding: 4px 2px; border-bottom: 1px solid var(--grid); min-height: 32px; }
+.fileline span { flex: 1; overflow-wrap: anywhere; }
+.upload { height: 6px; border-radius: 3px; background: var(--grid); margin-top: 12px; overflow: hidden; }
+.upload[hidden] { display: none; }
+.upload i { display: block; height: 100%; width: 0; background: var(--accent); }
 .choice small { color: var(--muted); }
 #toast { position: fixed; left: 50%; top: 62px; transform: translateX(-50%); z-index: 95; background: var(--text); color: var(--bg); border-radius: 9px; padding: 8px 15px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 70vw; }
 #toast.on { opacity: 1; }

@@ -299,6 +299,7 @@ function pitPanel() {
     titlebar("Pit", p.name || p.instance, false), issuesFor("pit"),
     textField("Name", () => p.name, (v) => { p.name = v; }, "pitname"),
     selectField("Block model", instances.map((i) => [i.name, i.name]), () => p.instance, (v) => { p.instance = v; loadPit(); }, "A folder in data/minelib."),
+    h("button", { class: "btn small", style: "margin-bottom:10px", onclick: () => addPitDialog() }, "+ Add a pit"),
     h("div", { class: "two" }, intField("Periods", () => p.periods, (v) => { p.periods = v; }, "periods", 1, 200), field("Discount rate, %", rate)),
     formulaField("Tonnes of a block", () => p.tonnes, (v) => { p.tonnes = v; }, "tonnes"),
     formulaField("Grade of a block", () => p.grade, (v) => { p.grade = v; }, "grade", { empty: "Optional. Colours the 3D view." }),

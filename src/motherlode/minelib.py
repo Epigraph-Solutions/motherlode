@@ -135,6 +135,8 @@ def read_precedence(path, num_blocks=None):
         if pos + 1 >= size:
             raise ValueError(f"{path}: truncated record for block {data[pos]}")
         count = int(data[pos + 1])
+        if count < 0:
+            raise ValueError(f"{path}: block {data[pos]} has a negative number of predecessors")
         blocks.append(data[pos])
         counts.append(count)
         starts.append(pos + 2)

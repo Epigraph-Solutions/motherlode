@@ -38,8 +38,9 @@ data/minelib/newman1/newman1.prec
 data/minelib/newman1/newman1.pcpsp
 ```
 
-To try one, download newman1 from <https://minelib.org/v1/newman1.xhtml> and
-unzip its files there.
+To try one, download newman1's files from <https://minelib.org/v1/newman1.xhtml>.
+On the page, press **New**, then **Add a pit**, and choose them (zipped or not).
+You can also put the unzipped files in that folder yourself and reload the page.
 
 `data` goes in your *home folder*, along with `problems` (saved problems),
 `runs` (results) and `outputs` (the scripts' plots and pages). The home folder is:

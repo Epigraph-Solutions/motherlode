@@ -46,9 +46,96 @@ function adopt(p, name) {  // start working on another problem
   renderDrawer();
   requestAnimationFrame(fit);
 }
-function newDialog() {
+// Add a pit from MineLib files: choose them, send them one by one, and have
+// them checked before the pit is added.
+const PIT_FILES = [".blocks", ".prec", ".pcpsp", ".cpit", ".upit", ".zip"];
+function addPitDialog() {
+  let files = [], name = "", named = false, busyNow = false, checking = false, stopped = false, request = null;
+  const upload = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const err = h("div", { class: "err", role: "alert" }), list = h("div", {}), bar = h("div", { class: "upload", hidden: true }, h("i")), says = h("div", { class: "hint" });
+  const picker = h("input", { type: "file", multiple: true, accept: PIT_FILES.join(","), hidden: true, onchange: () => { take([...picker.files]); picker.value = ""; } });
+  const nameBox = h("input", { type: "text", "aria-label": "Name of the pit", oninput: () => { named = true; name = nameBox.value.trim(); ready(); } });
+  const ending = (f) => PIT_FILES.find((e) => f.name.toLowerCase().endsWith(e));
+  const drop = h("button", { class: "drop", onclick: () => picker.click() }, h("b", {}, "Choose files, or drop them here"), h("small", {}, ".blocks and .prec are needed. .pcpsp is recommended. The .zip files from minelib.org work too."));
+  const add = h("button", { class: "btn primary", disabled: true, onclick: () => send() }, "Add the pit");
+  const ready = () => {
+    const kinds = files.map(ending), zip = kinds.includes(".zip");
+    const missing = [".blocks", ".prec"].filter((e) => !zip && !kinds.includes(e));
+    says.textContent = files.length && missing.length ? `Still needed: ${missing.join(" and ")}` : "";
+    add.disabled = busyNow || !files.length || missing.length > 0 || !name;
+  };
+  const take = (more) => {
+    if (busyNow) return;
+    err.textContent = "";
+    const odd = more.filter((f) => !ending(f));
+    if (odd.length) err.textContent = `Left out, as they aren't MineLib files: ${odd.map((f) => f.name).join(", ")}`;
+    for (const f of more.filter(ending)) files = [...files.filter((g) => g.name !== f.name), f];
+    if (!named && files.length) nameBox.value = name = (files.find((f) => ending(f) === ".blocks") || files[0]).name.replace(/(\.(blocks|prec|pcpsp|cpit|upit|files|zip))+$/i, "");
+    show();
+  };
+  const show = () => {
+    list.replaceChildren(...files.map((f) => h("div", { class: "fileline" }, h("span", {}, f.name), h("small", {}, `${short(f.size)}B`), !busyNow && h("button", { class: "btn quiet small", "aria-label": `Leave out ${f.name}`, onclick: () => { files = files.filter((g) => g !== f); show(); } }, "×"))));
+    ready();
+  };
+  const sendOne = (f, done, total) => new Promise((resolve, reject) => {
+    const x = request = new XMLHttpRequest();
+    x.open("POST", "/api/pit/upload" + query({ upload, file: f.name }));
+    x.setRequestHeader("Content-Type", "application/octet-stream");
+    x.upload.onprogress = (e) => { bar.firstChild.style.width = `${Math.round(((done + e.loaded) / total) * 100)}%`; };
+    x.onload = () => { if (x.status === 200) return resolve(); let m; try { m = JSON.parse(x.responseText).error; } catch { /* not ours */ } reject(new Error(m || "The file didn't arrive")); };
+    x.onerror = () => reject(new Error(`${f.name} didn't arrive. Is Motherlode still running?`));
+    x.onabort = () => reject(new Error("Stopped"));
+    x.send(f);
+  });
+  const forget = () => api("/api/pit/cancel", { upload }).catch(() => { /* cleared up later */ });
+  async function send() {
+    busyNow = true;
+    err.textContent = "";
+    bar.hidden = false;
+    nameBox.disabled = drop.disabled = true;
+    show();
+    try {
+      const total = sum(files.map((f) => f.size)) || 1;
+      let done = 0;
+      for (const f of files) {
+        says.textContent = `Sending ${f.name}…`;
+        await sendOne(f, done, total);
+        done += f.size;
+      }
+      if (stopped) return;
+      checking = true;
+      says.textContent = "Checking the files. A big pit can take a minute. You can close this window meanwhile…";
+      const pitAdded = await api("/api/pit/add", { upload, name });
+      ({ instances } = await api("/api/instances"));
+      if (spec) renderRight();
+      if (!stopped) { stopped = true; added(pitAdded); } else toast(`Added the pit ${pitAdded.name}. ${pitAdded.warnings.join(" ")}`);
+    } catch (e) {
+      if (stopped) { if (checking) toast(`The pit wasn't added. ${e.message}`); return; }
+      forget();
+      busyNow = checking = false;
+      bar.hidden = true;
+      bar.firstChild.style.width = "0";
+      nameBox.disabled = drop.disabled = false;
+      show();
+      err.textContent = e.message;
+    }
+  }
+  const added = (p) => dialog(h("h1", {}, `Added ${p.name}`),
+    h("p", {}, `${commas(p.blocks)} blocks` + (p.model ? `, ${p.periods} period${p.periods === 1 ? "" : "s"}, ${p.destinations} path${p.destinations === 1 ? "" : "s"} and ${p.resources} resource${p.resources === 1 ? "" : "s"}.` : ".")),
+    p.warnings.map((w) => h("div", { class: "issue warning" }, h("i", {}, "!"), h("span", {}, w))),
+    foot(h("button", { class: "btn", onclick: () => dlg.close() }, "Close"), h("button", { class: "btn primary", onclick: () => newDialog(p.name) }, "Start a problem with it")));
+  // Closing the dialog (or Escape) stops what is being sent. Once the files
+  // are being checked it is too late: the pit is added, and a note says so.
+  dlg.addEventListener("close", () => { if (stopped) return; stopped = true; request?.abort(); if (busyNow && !checking) forget(); }, { once: true });
+  dialog(h("h1", {}, "Add a pit"), h("div", { class: "hint", style: "margin-bottom:8px" }, "From files in the MineLib format. They are copied to your data folder."),
+    h("div", { ondragover: (e) => { e.preventDefault(); drop.classList.add("over"); }, ondragleave: () => drop.classList.remove("over"), ondrop: (e) => { e.preventDefault(); drop.classList.remove("over"); take([...e.dataTransfer.files]); } }, drop, picker, list),
+    h("h2", {}, "Name"), nameBox, bar, says, err, foot(cancel(), add));
+  ready();
+}
+function newDialog(start) {
   const kinds = [["demo", "Processing demo", "Two mill options, a concentrate, tailings, a stockpile and an optional plant"], ["plain", "The pit's own problem", "The paths and limits in its model file"], ["blank", "Blank", "Only the pit"]];
   let name = instances.some((i) => i.name === spec?.pit.instance) ? spec.pit.instance : instances[0]?.name, kind = "demo";
+  if (typeof start === "string") { name = start; kind = instances.find((i) => i.name === start)?.model ? "plain" : "blank"; }
   const err = h("div", { class: "err" });
   const create = async (e) => {
     e.target.disabled = true;
@@ -62,7 +149,8 @@ function newDialog() {
   const show = () => {
     err.textContent = "";
     dialog(h("h1", {}, "New problem"), lossNote(),
-      h("h2", {}, "Pit"), instances.length ? h("div", { class: "choice" }, instances.map((i) => h("button", { "aria-pressed": String(i.name === name), onclick: () => { name = i.name; show(); } }, h("b", {}, i.name), h("small", {}, `${short(i.bytes)}B block file`)))) : h("div", { class: "hint" }, `No mines found. Put each one in its own folder in ${dataFolder}, then reload this page.`),
+      h("h2", {}, "Pit"), instances.length ? h("div", { class: "choice" }, instances.map((i) => h("button", { "aria-pressed": String(i.name === name), onclick: () => { name = i.name; show(); } }, h("b", {}, i.name), h("small", {}, `${short(i.bytes)}B block file`)))) : h("div", { class: "hint" }, "There are no pits yet."),
+      h("button", { class: "btn small", onclick: addPitDialog }, "+ Add a pit"),
       h("h2", {}, "Start from"), h("div", { class: "choice" }, kinds.map(([k, t, d]) => h("button", { "aria-pressed": String(k === kind), onclick: () => { kind = k; show(); } }, h("b", {}, t), h("small", {}, d)))),
       err, foot(spec && cancel(), h("button", { class: "btn primary", disabled: !name, onclick: create }, "Create")));
   };
@@ -116,7 +204,7 @@ function importFile() {
 
 // ---------------------------------------------------------------- buttons and shortcuts
 $("#name").addEventListener("input", (e) => mutate(() => { spec.name = e.target.value; }, { key: "name", panel: !sel }));
-$("#bNew").onclick = newDialog;
+$("#bNew").onclick = () => newDialog();
 $("#bOpen").onclick = openDialog;
 $("#bSave").onclick = quickSave;
 $("#bSolve").onclick = solve;
@@ -176,6 +264,7 @@ addEventListener("resize", debounce(() => spec && fit(), 150));
     } else {
       const { problems } = await api("/api/problems");
       if (problems.length) adopt(await api("/api/problem" + query({ name: problems[0].name })), problems[0].name);
+      else if (!instances.length) newDialog();
       else adopt(await api("/api/template" + query({ instance: instances[0].name, kind: "demo" })), null);
     }
   } catch (e) { toast(e.message); if (!spec) newDialog(); }
