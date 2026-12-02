@@ -144,7 +144,7 @@ def main():
     tolerance = dict(primal_feasibility_tolerance=tol, dual_feasibility_tolerance=tol, dual_gap_tolerance=tol)
     gap_tolerance = 1e-3 if crude else 1e-5
     max_flow = settings["max_flow"]
-    if max_flow not in ("ortools", "pseudoflow", "gpu"):
+    if max_flow not in ("ortools", "gpu"):
         raise SystemExit(f"unknown max-flow solver {max_flow!r}")
     pad_master = bz.set_master_buckets(1.0)
 

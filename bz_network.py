@@ -1087,7 +1087,7 @@ if __name__ == "__main__":
     parser.add_argument("--max-solves", "--max-candidates", dest="max_solves", type=int, default=12,
                         help="most build patterns solved (the search usually stops sooner)")
     parser.add_argument("--highs", choices=["auto", "always", "never"], default="auto")
-    parser.add_argument("--max-flow", choices=["ortools", "pseudoflow", "gpu"], default="ortools")
+    parser.add_argument("--max-flow", choices=["ortools", "gpu"], default="ortools")
     parser.add_argument("--master-buckets", type=float, default=1.0)
     parser.add_argument("--crude", action="store_true")
     parser.add_argument("--pricing-memory", type=float, default=0.5)

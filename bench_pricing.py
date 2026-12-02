@@ -1,14 +1,13 @@
 """Benchmark BZ pricing solvers on a MineLib CPIT instance.
 
-    python bench_pricing.py zuck_large [--solvers ortools,pseudoflow,maxflow] [--timeout 600]
+    python bench_pricing.py zuck_large [--solvers ortools,gpu] [--timeout 600]
 
 Builds the instance's pit-reduced scheduling LP and nested-pit partition as
 ``minelib_bz.py`` does, solves the first BZ master for the capacity duals
 ``mu``, and then times the pricing problem ``max closure of c - Dᵀmu`` for
 ``mu`` and two perturbations of it (x1.03, x0.97) with each solver, in that
-order (pseudoflow warm-starts problems 1 and 2 from the one before;
-"pseudoflow-cold" doesn't). Each solver
-runs in its own subprocess with a timeout, so one that runs out of memory or
+order (gpu warm-starts problems 1 and 2 from the one before; "gpu-cold"
+doesn't). Each solver runs in its own subprocess with a timeout, so one that runs out of memory or
 never finishes doesn't stop the others; its peak memory is reported too.
 """
 
@@ -26,20 +25,16 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-SOLVERS = ("ortools", "pseudoflow", "pseudoflow-cold", "maxflow", "gpu", "gpu-cold", "jaddle")
+SOLVERS = ("ortools", "gpu", "gpu-cold", "jaddle")
 
 
 def make_solver(name, n, arcs):
     import bz
 
-    if name in ("ortools", "pseudoflow", "gpu"):
-        return bz.max_flow_closure(name, n, arcs)  # pseudoflow: warm started
-    if name == "pseudoflow-cold":
-        return bz.PseudoflowMaxClosure(n, arcs, warm_start=False)
+    if name in ("ortools", "gpu"):
+        return bz.max_flow_closure(name, n, arcs)  # gpu: warm started
     if name == "gpu-cold":
         return bz.GPUMaxClosure(n, arcs, warm_start=False)
-    if name == "maxflow":
-        return bz.BKMaxClosure(n, arcs)
     tolerance = dict(
         primal_feasibility_tolerance=1e-4, dual_feasibility_tolerance=1e-4, dual_gap_tolerance=1e-4
     )
@@ -121,7 +116,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("name")
     parser.add_argument("--data", default=None)
-    parser.add_argument("--solvers", default="ortools,pseudoflow,maxflow")
+    parser.add_argument("--solvers", default="ortools,gpu")
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--worker", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--problems", default=None, help=argparse.SUPPRESS)

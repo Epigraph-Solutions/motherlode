@@ -21,15 +21,13 @@
 # of cumulative variables (see `bz.build_schedule_lp`).
 #
 #     python minelib_bz.py [name] [data directory] [--problem cpit|pcpsp] [--crude]
-#                          [--pricing periods|jaddle|maxflow|ortools|pseudoflow|gpu]
-#                          [--max-flow ortools|pseudoflow|gpu] [--master-buckets 1]
+#                          [--pricing periods|jaddle|ortools|gpu]
+#                          [--max-flow ortools|gpu] [--master-buckets 1]
 #
 # `--pricing` picks the pricing solver and `--max-flow` the exact max flow
 # behind the default "periods" pricing and the ultimate pit: OR-Tools'
-# push-relabel or Hochbaum's pseudoflow (`closure_pf.c`, compiled on first use;
-# UC Berkeley's licence, free for research and not-for-profit use only) or
-# GPU push-relabel (`closure_gpu.cu`, compiled with nvcc on first use). See
-# "Pricing solver" below.
+# push-relabel or GPU push-relabel (`closure_gpu.cu`, compiled with nvcc on
+# first use). See "Pricing solver" below.
 #
 # `--master-buckets` sets how finely BZ's master LP is padded so that Jaddle
 # can reuse its compiled solver between iterations: the number of padded
@@ -112,20 +110,15 @@ GAP_TOLERANCE = 1e-5
 # Pricing solver: "periods" (bz.PeriodPricing: one exact max flow per period
 # on the block graph, in parallel, with an exact solve on a reduced graph only
 # when needed to converge; much the fastest on large instances), "jaddle" (the
-# closure LP, solved with Jaddle), "maxflow" (PyMaxflow's Boykov–Kolmogorov
-# algorithm), "ortools" (OR-Tools' C++ push-relabel max flow on the whole
-# time-expanded graph) or "pseudoflow" (Hochbaum's pseudoflow on the whole
-# time-expanded graph) or "gpu" (GPU push-relabel on the whole time-expanded
-# graph). The ultimate pit and nested pits use MAX_FLOW for
-# "periods".
+# closure LP, solved with Jaddle), "ortools" (OR-Tools' C++ push-relabel max
+# flow on the whole time-expanded graph) or "gpu" (GPU push-relabel on the
+# whole time-expanded graph). The ultimate pit and nested pits use MAX_FLOW
+# for "periods".
 PRICING = "periods"
 # The exact max flow for "periods" (its per-period closures and exact solve)
-# and its ultimate pit: "ortools", "pseudoflow" or "gpu" (bz.GPUMaxClosure;
-# with "periods", all periods' closures in one batched GPU solve). Pseudoflow, warm started
-# from the last iteration, took zuck_large's pricing from 15.5-17.3s to
-# 3.4-4.2s on the iterations that need the exact solve, and from 1.2-1.5s to
-# 0.3-0.5s on the others, with less memory (see bz.PseudoflowMaxClosure and
-# bench_pricing.py).
+# and its ultimate pit: "ortools" or "gpu" (bz.GPUMaxClosure, warm started;
+# with "periods", all periods' closures in one batched GPU solve). See
+# bench_pricing.py to compare them.
 MAX_FLOW = "ortools"
 PRICING_WORKERS = (
     None  # "periods": parallel max flows; None = up to one per period, as memory allows
@@ -153,24 +146,20 @@ if CRUDE:
 
 PRICING = PRICING_OPTION or PRICING
 MAX_FLOW = MAX_FLOW_OPTION or MAX_FLOW
-assert PRICING in ("periods", "jaddle", "maxflow", "ortools", "pseudoflow", "gpu"), PRICING
-assert MAX_FLOW in ("ortools", "pseudoflow", "gpu"), MAX_FLOW
+assert PRICING in ("periods", "jaddle", "ortools", "gpu"), PRICING
+assert MAX_FLOW in ("ortools", "gpu"), MAX_FLOW
 print(
     f"Pricing: {PRICING}"
     + (f" with {MAX_FLOW} max flows" if PRICING == "periods" else "")
 )
 
 
-def closure_solver(n, arcs, race=False):
-    """A max-weight closure solver of the chosen kind for this graph.
-    ``race``: pseudoflow solves the reversed problem alongside (see
-    ``bz.PseudoflowMaxClosure``), for the repeated pricing solves."""
+def closure_solver(n, arcs):
+    """A max-weight closure solver of the chosen kind for this graph."""
     if PRICING == "periods":
         return bz.max_flow_closure(MAX_FLOW, n, arcs)
-    if PRICING in ("ortools", "pseudoflow", "gpu"):
-        return bz.max_flow_closure(PRICING, n, arcs, race=race)
-    if PRICING == "maxflow":
-        return bz.BKMaxClosure(n, arcs)
+    if PRICING in ("ortools", "gpu"):
+        return bz.max_flow_closure(PRICING, n, arcs)
     return bz.MaxClosure(n, arcs, **PRICING_TOLERANCE)
 
 
@@ -365,7 +354,7 @@ if PRICING == "periods":
         lp, workers=PRICING_WORKERS, exact=EXACT_PRICING, solver=MAX_FLOW
     )
 else:
-    pricing = closure_solver(lp.n, lp.arcs, race=True)
+    pricing = closure_solver(lp.n, lp.arcs)
 start = perf_counter()
 result = bz.run_bz(
     lp,

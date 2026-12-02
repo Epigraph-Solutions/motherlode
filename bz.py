@@ -6,8 +6,8 @@ model, so it can run on real instances such as MineLib's (see
 ``minelib_bz.py``). The scheduling LP uses the cumulative ("by") variables
 ``x[b, t] = 1`` if block ``b`` is dug by the end of period ``t``, stored at
 index ``t * num_blocks + b``. Both of BZ's LPs, the max-flow pricing problem
-and the master, are solved with Jaddle (pricing can also use OR-Tools' max
-flow or Hochbaum's pseudoflow, see ``PeriodPricing``).
+and the master, are solved with Jaddle (pricing can also use an exact max
+flow, OR-Tools' or push-relabel on the GPU, see ``PeriodPricing``).
 """
 
 import os
@@ -184,63 +184,13 @@ class MaxClosure:
         return [self._round(w, x)[0] for w, x in zip(W, xs)]
 
 
-class BKMaxClosure:
-    """Maximum-weight closure with a purpose-built max-flow solver: PyMaxflow's
-    Boykov–Kolmogorov augmenting-path algorithm, on Picard's network.
-
-    Same interface as ``MaxClosure``. The cut is exact, so the closure value is
-    also the upper bound.
-
-    The graph is persistent. The requirement arcs (infinite capacity) never
-    change, and each call only changes the terminal arcs: BK stores a node's
-    source and sink capacities as one signed residual, so adding the change
-    in weight ``w_new - w_old`` to it updates the network in place, whatever
-    flow already runs through it. The changed nodes are then marked and the
-    max flow resumes from the previous flow and search trees
-    (``reuse_trees``), the "dynamic graph cuts" of Kohli and Torr (2007).
-    BZ's successive pricing problems differ only a little, so this is many
-    times faster than starting from scratch.
-    """
-
-    def __init__(self, n, arcs):
-        import maxflow
-
-        arcs = np.asarray(arcs)
-        self.n = n
-        self._graph = maxflow.Graph[float](n, len(arcs))
-        self._nodes = self._graph.add_nodes(n)
-        self._graph.add_edges(
-            arcs[:, 0], arcs[:, 1], np.full(len(arcs), np.inf), np.zeros(len(arcs))
-        )
-        self._w = np.zeros(n)
-        self._solved = False
-
-    def __call__(self, w):
-        delta = w - self._w
-        changed = np.flatnonzero(delta)
-        nodes = self._nodes[changed]
-        self._graph.add_grid_tedges(
-            nodes, np.maximum(delta[changed], 0.0), np.maximum(-delta[changed], 0.0)
-        )
-        if self._solved:
-            self._graph.mark_grid_nodes(nodes)
-        self._graph.maxflow(reuse_trees=self._solved)
-        self._w, self._solved = np.array(w, dtype=np.float64), True
-        closure = ~self._graph.get_grid_segments(self._nodes)  # source side
-        value = w[closure].sum()
-        return closure, value, value
-
-    def batch(self, W):
-        return [self(w)[0] for w in W]
-
-
 class ORToolsMaxClosure:
     """Maximum-weight closure with OR-Tools' C++ push-relabel max flow, on
     Picard's network.
 
     Same interface as ``MaxClosure``. Push-relabel copes much better than
-    Boykov–Kolmogorov with the long precedence chains of a time-expanded
-    mining graph. The network's structure is fixed (a source arc and a sink
+    augmenting-path methods with the long precedence chains of a
+    time-expanded mining graph. The network's structure is fixed (a source arc and a sink
     arc for every node, then the requirement arcs), so it is built once and
     each call only updates capacities. There is no warm start: every call
     solves from scratch.
@@ -326,228 +276,6 @@ class ORToolsMaxClosure:
             self.close()
         except Exception:
             pass
-
-
-_PF_LIB = None
-
-
-def _load_closure_pf():
-    """``closure_pf.c`` (next to this file), compiled on first use with the
-    system C compiler into ``closure_pf.so`` and loaded with ctypes.
-    Recompiled whenever the source is newer than the library."""
-    global _PF_LIB
-    if _PF_LIB is not None:
-        return _PF_LIB
-    import ctypes
-    import subprocess
-    import sysconfig
-
-    here = os.path.dirname(os.path.abspath(__file__))
-    source = os.path.join(here, "closure_pf.c")
-    library = os.path.join(here, "closure_pf.so")
-    if not os.path.exists(library) or os.path.getmtime(library) < os.path.getmtime(source):
-        compiler = os.environ.get("CC") or sysconfig.get_config_var("CC") or "cc"
-        temporary = f"{library}.{os.getpid()}.tmp"  # then renamed: safe if two processes build
-        subprocess.run(
-            [*compiler.split()[:1], "-O3", "-std=c99", "-shared", "-fPIC", "-o", temporary, source],
-            check=True,
-        )
-        os.replace(temporary, library)
-    lib = ctypes.CDLL(library)
-    c_void_p, c_int, c_longlong, POINTER = (
-        ctypes.c_void_p, ctypes.c_int, ctypes.c_longlong, ctypes.POINTER,
-    )
-    lib.pf_create.argtypes = [c_int, c_longlong, POINTER(c_int), POINTER(c_int)]
-    lib.pf_create.restype = c_void_p
-    lib.pf_solve.argtypes = [
-        c_void_p,
-        POINTER(ctypes.c_double),  # weights
-        c_int,  # warm start
-        POINTER(c_int),  # shared stop flag, or NULL
-        POINTER(ctypes.c_ubyte),  # out: closure indicator
-        POINTER(ctypes.c_double),  # out: bound
-        POINTER(c_longlong),  # out: 6 statistics
-    ]
-    lib.pf_solve.restype = c_int
-    lib.pf_free.argtypes = [c_void_p]
-    lib.pf_free.restype = None
-    lib.pf_copy_reversed.argtypes = [c_void_p, c_void_p]
-    lib.pf_copy_reversed.restype = None
-    _PF_LIB = lib
-    return lib
-
-
-class _PseudoflowSolver:
-    """One ``closure_pf.c`` solver: its graph, trees and flows."""
-
-    def __init__(self, n, arcs):
-        import ctypes
-
-        self.n = n
-        self._lib = _load_closure_pf()
-        tails = np.ascontiguousarray(arcs[:, 0], dtype=np.int32)
-        heads = np.ascontiguousarray(arcs[:, 1], dtype=np.int32)
-        int_p = ctypes.POINTER(ctypes.c_int)
-        self._handle = self._lib.pf_create(
-            n, len(arcs), tails.ctypes.data_as(int_p), heads.ctypes.data_as(int_p)
-        )
-        if not self._handle:
-            raise MemoryError(f"pseudoflow: no memory for {n:,} nodes and {len(arcs):,} arcs")
-        self.closure = np.zeros(n, dtype=np.uint8)
-        self.stats = np.zeros(6, dtype=np.int64)
-        self.bound = 0.0
-
-    def solve(self, w, warm, stop=None):
-        """Solve for ``w`` (contiguous float64), into ``closure``, ``bound``
-        and ``stats``. ``stop``: a shared ``ctypes.c_int`` (see pf_solve).
-        Returns False if stopped."""
-        import ctypes
-
-        bound = ctypes.c_double(0.0)
-        done = self._lib.pf_solve(
-            self._handle,
-            w.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            int(warm),
-            ctypes.byref(stop) if stop is not None else None,
-            self.closure.ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte)),
-            ctypes.byref(bound),
-            self.stats.ctypes.data_as(ctypes.POINTER(ctypes.c_longlong)),
-        )
-        self.bound = bound.value
-        return bool(done)
-
-    def copy_reversed(self, other):
-        """Take the reverse of ``other``'s state (see pf_copy_reversed)."""
-        self._lib.pf_copy_reversed(self._handle, other._handle)
-
-    def close(self):
-        if getattr(self, "_handle", None):
-            self._lib.pf_free(self._handle)
-        self._handle = None
-
-    def __del__(self):
-        try:
-            self.close()
-        except Exception:
-            pass
-
-
-class PseudoflowMaxClosure:
-    """Maximum-weight closure with Hochbaum's pseudoflow algorithm, warm
-    started from the previous call.
-
-    Same interface as ``MaxClosure``. Pseudoflow solves the min cut directly
-    and has a long history in open-pit mining (Hochbaum and Chen, 2000), where
-    it is widely used for pit optimisation. The solver is ``closure_pf.c``, a
-    closure-only version of the ``pseudoflow`` package's C code (UC Berkeley's
-    licence: free for research and not-for-profit use only), compiled on
-    first use; it needs a C compiler but not the package. Leaving out
-    Picard's source and sink arcs (a node's weight is its initial excess)
-    makes it about 3x faster than the package: on zuck_large's BZ pricing
-    graph (2.9M nodes, 34M arcs) a cold solve takes ~2.8s and 2.5 GB, against
-    8s and 7.8 GB for the package and 13.5s and 4 GB for OR-Tools.
-
-    With ``warm_start`` the solver keeps its trees and flows between calls:
-    each call pushes the change in weights up the old trees and relabels
-    with residual distances before resuming (see ``closure_pf.c``).
-
-    That pays off in one direction only. Pseudoflow moves excess from strong
-    nodes to weak ones, so when weights rise and the closure grows, most of
-    the old flow still fits and a warm solve is several times faster than a
-    cold one; when they fall and the closure shrinks, the new deficits
-    inside the old closure cost about as much as starting over. The reversed
-    problem (reversed arcs, weights ``-w``, whose maximum closure is the
-    complement of ours) has it the other way round. With ``race`` (and
-    ``warm_start``) each call solves both at once in two threads and takes
-    whichever finishes first. The other stops, and then takes the winner's
-    final state (the same flows suit the reversed problem, with every
-    excess negated), so both warm-start from the latest optimum; that copy
-    runs in the background (during BZ's master solve). It needs twice the
-    memory and a second core.
-
-    How much it saves depends on how much the weights move. With BZ's duals
-    scaled by 0.97 or 1.03 between calls on zuck_large, a racing solve took
-    ~0.85s against ~2.8s cold. Inside BZ, where the exact pricing problem
-    is only needed in the early iterations and the duals still move a lot,
-    racing took the exact solves from ~0.8s to 0.4-0.65s on zuck_medium,
-    but only from ~3.0s to 2.6-3.3s on zuck_large.
-
-    The cut is exact (in floating point), so the closure value is also the
-    optimum. The bound is ``sum_i max(0, excess_i)`` recomputed from the
-    final flows, which holds for any flow (see ``MaxClosure.bound``); it
-    equals the value up to rounding. ``stats`` holds the last call's counts
-    of arc scans, mergers, pushes, relabels, gaps and tree splits, and which
-    solver won the race.
-    """
-
-    def __init__(self, n, arcs, warm_start=True, race=False):
-        arcs = np.asarray(arcs)
-        self.n, self.warm_start = n, warm_start
-        self.race = race and warm_start
-        self._forward = _PseudoflowSolver(n, arcs)
-        self._reverse = _PseudoflowSolver(n, arcs[:, ::-1]) if self.race else None
-        self._pool = None
-        self._copying = None  # the loser taking the winner's state, in the background
-        self.stats = {}
-
-    def __call__(self, w):
-        import ctypes
-
-        if self._forward is None:
-            raise RuntimeError("PseudoflowMaxClosure is closed")
-        w = np.ascontiguousarray(w, dtype=np.float64)
-        if self.race:
-            from concurrent.futures import ThreadPoolExecutor
-
-            if self._pool is None:
-                self._pool = ThreadPoolExecutor(max_workers=1)
-            if self._copying is not None:
-                self._copying.result()
-                self._copying = None
-            stop = ctypes.c_int(0)
-            minus_w = -w
-            reverse = self._pool.submit(self._reverse.solve, minus_w, True, stop)
-            forward_done = self._forward.solve(w, True, stop)
-            reverse_done = reverse.result()
-        else:
-            forward_done, reverse_done = self._forward.solve(w, self.warm_start), False
-        if forward_done:
-            winner, solver = "forward", self._forward
-            closure = solver.closure.astype(bool)
-            bound = solver.bound
-        else:
-            assert reverse_done, "neither pseudoflow solver finished"
-            winner, solver = "reverse", self._reverse
-            closure = ~solver.closure.astype(bool)
-            # max_S w(S) = w(V) + max_T (-w)(T), T the complement of S.
-            bound = w.sum() + solver.bound
-        names = ("arc_scans", "mergers", "pushes", "relabels", "gaps", "splits")
-        self.stats = dict(zip(names, solver.stats.tolist()), winner=winner)
-        if self.race:
-            # The loser takes the winner's final state, so both warm-start
-            # from this optimum next time rather than from where one stopped.
-            # That takes a while (~0.45s on zuck_large), so it runs in the
-            # background, during BZ's master solve, and the next call waits
-            # for it.
-            loser = self._reverse if forward_done else self._forward
-            self._copying = self._pool.submit(loser.copy_reversed, solver)
-        value = w[closure].sum()
-        return closure, value, max(bound, value)
-
-    def batch(self, W):
-        return [self(w)[0] for w in W]
-
-    def close(self):
-        if getattr(self, "_copying", None) is not None:
-            self._copying.result()
-            self._copying = None
-        for solver in (self._forward, self._reverse):
-            if solver is not None:
-                solver.close()
-        self._forward = self._reverse = None
-        if self._pool is not None:
-            self._pool.shutdown()
-            self._pool = None
 
 
 _GPU_LIB = None
@@ -720,20 +448,11 @@ def gpu_memory(n, num_arcs):
     return 32e6 + 26.0 * num_arcs + 60.0 * n
 
 
-def pseudoflow_memory(n, num_arcs):
-    """Bytes one ``closure_pf.c`` solver needs, with some margin: 48 per arc
-    and ~130 per node, plus the arc list passed in."""
-    return 10e6 + 60.0 * num_arcs + 150.0 * n
-
-
-def max_flow_closure(name, n, arcs, race=False):
+def max_flow_closure(name, n, arcs):
     """An exact max-flow closure solver: "ortools" (``ORToolsMaxClosure``) or
-    "pseudoflow" (``PseudoflowMaxClosure``, warm started, racing the reversed
-    problem if ``race``)."""
+    "gpu" (``GPUMaxClosure``, warm started)."""
     if name == "ortools":
         return ORToolsMaxClosure(n, arcs)
-    if name == "pseudoflow":
-        return PseudoflowMaxClosure(n, arcs, race=race)
     if name == "gpu":
         return GPUMaxClosure(n, arcs)
     raise ValueError(f"unknown max-flow solver {name!r}")
@@ -780,16 +499,15 @@ class PeriodPricing:
 
     ``exact`` solves the reduced problem of (1) exactly, for when the
     per-period bound is too loose to certify convergence; ``run_bz`` calls it
-    only then. It uses pseudoflow (``PseudoflowMaxClosure``, racing the
-    reversed problem) when ``solver`` is "pseudoflow", and OR-Tools' max flow
-    (``ORToolsMaxClosure``) otherwise.
+    only then. It uses push-relabel on the GPU (``GPUMaxClosure``) when
+    ``solver`` is "gpu", and OR-Tools' max flow (``ORToolsMaxClosure``)
+    otherwise.
 
     ``solver`` picks what solves the per-period closures: "ortools" (one
-    OR-Tools max flow per period, in parallel worker processes),
-    "pseudoflow" (pseudoflow, warm started: one solver per period when memory
-    allows, run in parallel threads) or
-    "jaddle" (``MaxClosure``: all periods' closure LPs in one batched Jaddle
-    solve, each warm-started from its last solution). Jaddle's closures are
+    OR-Tools max flow per period, in parallel worker processes), "gpu" (all
+    periods in one warm-started ``GPUMaxClosure``) or "jaddle"
+    (``MaxClosure``: all periods' closure LPs in one batched Jaddle solve,
+    each warm-started from its last solution). Jaddle's closures are
     only approximate, and its bounds valid but looser; ``jaddle_options`` go
     to ``MaxClosure`` (tolerances, ``profile``).
 
@@ -809,16 +527,14 @@ class PeriodPricing:
     ):
         """``exact=False`` skips building the exact solver (the large graph);
         ``exact`` can't be called then. ``workers`` only applies to
-        ``solver="ortools"`` and ``solver="pseudoflow"``. ``solver="gpu"``
-        puts copies of the block graph, one per period (as many as fit in
-        ``memory_fraction`` of the free GPU memory), on the GPU as one
-        disjoint graph and solves all their closures in one warm-started
-        ``GPUMaxClosure`` call; the exact solver is a ``GPUMaxClosure`` too.
-        ``memory_fraction``:
-        the share of free memory the per-period solvers (as many as fit, up
-        to one per period) and pseudoflow's race may take; lower it to trade
-        pricing speed for memory."""
-        if solver not in ("ortools", "pseudoflow", "gpu", "jaddle"):
+        ``solver="ortools"``. ``solver="gpu"`` puts copies of the block
+        graph, one per period (as many as fit in ``memory_fraction`` of the
+        free GPU memory), on the GPU as one disjoint graph and solves all
+        their closures in one warm-started ``GPUMaxClosure`` call; the exact
+        solver is a ``GPUMaxClosure`` too. ``memory_fraction``: the share of
+        free memory the per-period solvers (as many as fit, up to one per
+        period) may take; lower it to trade pricing speed for memory."""
+        if solver not in ("ortools", "gpu", "jaddle"):
             raise ValueError(f"unknown pricing solver {solver!r}")
         self.solver = solver
 
@@ -859,7 +575,6 @@ class PeriodPricing:
         # many per-period workers as the remaining memory allows.
         start = perf_counter()
         self._exact, num_exact_arcs = None, 0
-        race = False
         if exact:
             index = np.full((T, m), -1, dtype=np.int32)
             index[self._kept] = np.arange(int(self._kept.sum()), dtype=np.int32)
@@ -883,16 +598,8 @@ class PeriodPricing:
             assert at == num_exact_arcs
             del index, out_degree
             num_exact_nodes = int(self._kept.sum())
-            # Pseudoflow races the reversed problem if a second copy of the
-            # graph fits in the memory allowed.
-            race = solver == "pseudoflow" and 2 * pseudoflow_memory(
-                num_exact_nodes, len(exact_arcs)
-            ) < memory_fraction * _available_memory()
             self._exact = max_flow_closure(
-                solver if solver in ("pseudoflow", "gpu") else "ortools",
-                num_exact_nodes,
-                exact_arcs,
-                race=race,
+                "gpu" if solver == "gpu" else "ortools", num_exact_nodes, exact_arcs
             )
             del exact_arcs
 
@@ -922,29 +629,15 @@ class PeriodPricing:
             # Memory per solver, measured with some margin, and use
             # ``memory_fraction`` of the free memory. OR-Tools: ~100 bytes per arc, Picard's terminal
             # arcs included, plus its worker process.
-            if solver == "ortools":
-                per_solver = 150e6 + 100.0 * (2 * m + len(arcs))
-            else:
-                per_solver = pseudoflow_memory(m, len(arcs))
+            per_solver = 150e6 + 100.0 * (2 * m + len(arcs))
             fit = max(1, int(memory_fraction * _available_memory() // per_solver))
-            if solver == "ortools":
-                count = min(workers or os.cpu_count(), T, fit)
-                self._threads = count
-            else:
-                # One solver per period if they fit, so each warm-starts from
-                # its own period's last closure; ``workers`` threads run them.
-                count = min(T, fit)
-                self._threads = min(workers or os.cpu_count(), count)
-            self._solvers = [max_flow_closure(solver, m, arcs) for _ in range(count)]
+            count = min(workers or os.cpu_count(), T, fit)
+            self._solvers = [ORToolsMaxClosure(m, arcs) for _ in range(count)]
             self._jaddle = None
-            name = "OR-Tools" if solver == "ortools" else "pseudoflow"
-            solver_note = (
-                f"{count} {name} solvers on {self._threads} threads (memory for {fit})"
-            )
+            solver_note = f"{count} OR-Tools solvers (memory for {fit})"
         if log:
             exact_note = (
                 f"exact graph {int(self._kept.sum()):,} nodes, {num_exact_arcs:,} arcs"
-                + (" (racing its reverse)" if race else "")
                 if exact
                 else "no exact solver"
             )
@@ -1028,7 +721,7 @@ class PeriodPricing:
                     out.append((t, closure & kept, bound))
                 return out
 
-            with ThreadPoolExecutor(max_workers=self._threads) as pool:
+            with ThreadPoolExecutor(max_workers=k) as pool:
                 results = [r for chunk in pool.map(run, range(k)) for r in chunk]
             C = np.zeros((T, self.m), dtype=bool)
             bound = 0.0

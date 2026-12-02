@@ -136,6 +136,7 @@ function normalise(p) {  // fill in what a file may leave out
   for (const k of LISTS) p[k] = p[k] || [];
   p.pit.fields = p.pit.fields || [];
   p.solve = { precision: "accurate", max_flow: "ortools", schedule: true, restarts: 0, max_solves: 12, highs: "auto", ...(p.solve || {}) };
+  if (!["ortools", "gpu"].includes(p.solve.max_flow)) p.solve.max_flow = "ortools";  // a solver since removed
   for (const d of p.destinations) d.use = d.use || {};
   for (const x of p.processes) for (const k of ["use", "outputs", "sinks"]) x[k] = x[k] || {};
   for (const b of p.blends) { b.destinations = b.destinations || []; b.processes = b.processes || {}; }
