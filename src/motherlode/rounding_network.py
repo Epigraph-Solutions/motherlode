@@ -190,7 +190,7 @@ def best_schedule(lp, z, u, mu, profit, uses, lower, upper, discount, block_arcs
     for reserve in (True, False):
         limits = topo_limits(lp, u, upper, reserve_processes=reserve)
         base = ([x[used] for x in uses], lower[used], limits[used])
-        label = "process use reserved" if reserve else "full limits"
+        label = "transportation use reserved" if reserve else "full limits"
         if any(np.array_equal(base[2], s[3][2]) for s in settings):
             continue
         settings.append((label, priced, None, base))

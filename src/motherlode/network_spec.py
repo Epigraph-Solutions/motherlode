@@ -135,11 +135,11 @@ def load_pit(name, data=None):
     if model is not None:
         for d in range(model.num_destinations):
             columns[f"profit{d}"] = model.profit[:, d]
-            labels[f"profit{d}"] = f"profit at model destination {d}"
+            labels[f"profit{d}"] = f"profit on model path {d}"
             use = model.coefficients[d].toarray()
             for r in range(model.num_resources):
                 columns[f"use{r}_{d}"] = use[:, r]
-                labels[f"use{r}_{d}"] = f"use of model resource {r} at destination {d}"
+                labels[f"use{r}_{d}"] = f"use of model resource {r} on path {d}"
     return Pit(name, blocks, model, columns, labels)
 
 
@@ -466,8 +466,8 @@ def blank(value):
 
 
 _LISTS = ("resources", "destinations", "materials", "outputs", "processes", "sinks", "investments", "blends")
-_ONE = dict(resources="resource", destinations="destination", materials="material", outputs="yield",
-            processes="process", sinks="sink", investments="investment", blends="grade target")
+_ONE = dict(resources="resource", destinations="path", materials="material", outputs="yield",
+            processes="transportation", sinks="sink", investments="investment", blends="grade target")
 
 
 def check_shape(spec):
@@ -613,7 +613,7 @@ class _Compiler:
         # Destinations.
         E = len(lists["destinations"])
         if not E:
-            issues.error("Add at least one destination for the blocks", "pit")
+            issues.error("Add at least one path for the blocks", "pit")
         profit = np.zeros((n, max(E, 1)))
         uses = [np.vstack([tonnes, np.zeros((R - 1, n))]) for _ in range(max(E, 1))]
         for e, item in enumerate(lists["destinations"]):
@@ -889,7 +889,7 @@ class _Compiler:
                 if network.materials[m].capacity > 0:
                     issues.warning(f"{what} is never used", *me)
                 else:
-                    issues.error(f"{what} is made but nothing takes it and it can't be stored: connect it to a process "
+                    issues.error(f"{what} is made but nothing takes it and it can't be stored: connect it to a transportation step "
                                  "or sink, or give it storage", *me)
             elif m not in made and m in used:
                 issues.warning(f"Nothing makes {what[0].lower() + what[1:]}", *me)
@@ -1052,7 +1052,7 @@ def plain_problem(pit):
     for d in range(m.num_destinations):
         use = {f"r{r + 1}": f"use{r}_{d}" for r in range(m.num_resources) if d in users[r]}
         plant = any(d in users[r] for r in plants)
-        spec["destinations"].append(dict(id=f"d{d + 1}", name=f"Plant feed {d}" if plant else "Waste dump" if d == 0 else f"Destination {d}",
+        spec["destinations"].append(dict(id=f"d{d + 1}", name=f"Plant feed {d}" if plant else "Waste dump" if d == 0 else f"Path {d}",
                                          profit=f"profit{d}", use=use))
     return spec
 
@@ -1063,7 +1063,7 @@ def demo_problem(pit, mill_scale=0.6, stockpile=2e6, invest=(500_000.0, 2, 5)):
     an optional plant 2, and a low-grade stockpile."""
     m = pit.model
     if m is None or m.num_destinations != 2:
-        raise ValueError(f"The processing demo needs a pit with two destinations; {pit.name} "
+        raise ValueError(f"The processing demo needs a pit with two paths; {pit.name} "
                          f"has {m.num_destinations if m else 'no model file'}")
     use = [m.coefficients[d].toarray() for d in range(2)]
     # As the demo: every resource but the first (mining tonnes) is the mill's.
@@ -1071,7 +1071,7 @@ def demo_problem(pit, mill_scale=0.6, stockpile=2e6, invest=(500_000.0, 2, 5)):
     mining = all(u[:, 0].any() for u in use)
     mill_use = [u[:, 1 if mining else 0:].sum() for u in use]
     if min(mill_use) != 0 or max(mill_use) == 0:
-        raise ValueError(f"The processing demo needs one waste and one mill destination; {pit.name} has others")
+        raise ValueError(f"The processing demo needs one waste and one mill path; {pit.name} has others")
     waste, mill = int(np.argmin(mill_use)), int(np.argmax(mill_use))
     spec = blank_problem(pit)
     spec["name"] = f"{pit.name} processing demo"

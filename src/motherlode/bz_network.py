@@ -321,14 +321,14 @@ def _check(network, num_destinations, num_resources, num_periods):
     M, P = len(network.materials), len(network.processes)
     for o in network.outputs:
         if not 0 <= o.destination < num_destinations:
-            raise ValueError(f"output of material {o.material}: no destination {o.destination}")
+            raise ValueError(f"output of material {o.material}: no path {o.destination}")
         if not 0 <= o.material < M:
-            raise ValueError(f"output to destination {o.destination}: no material {o.material}")
+            raise ValueError(f"output to path {o.destination}: no material {o.material}")
     for proc in network.processes:
         if not 0 <= proc.input < M or not all(0 <= m < M for m in proc.outputs):
-            raise ValueError(f"process {proc.name}: unknown material")
+            raise ValueError(f"transportation {proc.name}: unknown material")
         if proc.use is not None and len(np.ravel(proc.use)) != num_resources:
-            raise ValueError(f"process {proc.name}: use has {len(np.ravel(proc.use))} resources, not {num_resources}")
+            raise ValueError(f"transportation {proc.name}: use has {len(np.ravel(proc.use))} resources, not {num_resources}")
     for inv in network.investments:
         last = num_periods - 1 if inv.last is None else inv.last
         if not 0 <= inv.first <= last < num_periods:
@@ -344,13 +344,13 @@ def _check(network, num_destinations, num_resources, num_periods):
     for m in produced - consumed:
         if network.materials[m].capacity <= 0:
             raise ValueError(
-                f"material {network.materials[m].name} is produced but no process takes it "
-                "and it can't be stored: add a dump or sale process"
+                f"material {network.materials[m].name} is produced but no transportation step takes it "
+                "and it can't be stored: add a dump or a sale"
             )
     for w in network.blends:
         for p, _, _ in w.flows():
             if not 0 <= p < P:
-                raise ValueError(f"blend {w.name}: no process {p}")
+                raise ValueError(f"blend {w.name}: no transportation step {p}")
 
 
 def process_limits(network, uses, upper, num_periods, outputs_by_material=None):
@@ -393,7 +393,7 @@ def process_limits(network, uses, upper, num_periods, outputs_by_material=None):
         ]
         if not ready:
             names = [net.materials[m].name for m in range(M) if not done[m]]
-            raise ValueError(f"processes form a cycle with no limit through {names}: give one a limit")
+            raise ValueError(f"transportation steps form a cycle with no limit through {names}: give one a limit")
         for m in ready:
             for p in feeds[m]:
                 proc = net.processes[p]
@@ -720,7 +720,7 @@ def print_network(lp, z, u, out=print):
                 continue
             out(f"  {mat.name + ' ' + label:36s}" + "".join(f"{v / 1e3:12,.1f}" for v in row))
     x = lp.flows(u)
-    out(f"{'process (kt in)':38s}{head}")
+    out(f"{'transportation (kt in)':38s}{head}")
     for p, proc in enumerate(net.processes):
         out(f"  {proc.name:36s}" + "".join(f"{v / 1e3:12,.1f}" for v in x[p]))
     if net.investments:
@@ -811,7 +811,7 @@ def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_la
         discounted_value=clean(value),
         num_destinations=E,
         destination=np.where(dug_ever, sent.sum(axis=0).argmax(axis=0), -1).tolist(),
-        destination_names=names or [f"destination {e}" for e in range(E)],
+        destination_names=names or [f"path {e}" for e in range(E)],
         mill_destination=feeding[0] if feeding else 0,
         lp_value=float(lp.objective(z, u)),
         tonnes_per_unit=float(np.median(block_tonnes[block_tonnes > 0])),
@@ -843,7 +843,7 @@ def viewer_data(lp, z, u, blocks, profit, uses, upper, discount, grade, grade_la
                        for p, proc in enumerate(net.processes)],
             investments=built,
         ),
-        labels=dict(title=title or "LP schedule with a processing network", tonnes="Tonnes dug",
+        labels=dict(title=title or "LP schedule with a transportation network", tonnes="Tonnes dug",
                     ore="Tonnes to the plants", value="Discounted value", grade=grade_label,
                     feed="Plant feed from the pit (kt)"),
     )

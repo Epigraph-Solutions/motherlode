@@ -101,7 +101,7 @@ function showNumber(v) {
 // ---------------------------------------------------------------- the problem
 const LISTS = ["resources", "destinations", "materials", "outputs", "processes", "sinks", "investments", "blends"];
 const NODES = ["destinations", "materials", "processes", "sinks"];
-const KIND = { pit: "Pit", resources: "Resource", destinations: "Destination", materials: "Material", outputs: "Yield", processes: "Process", sinks: "Sink", investments: "Investment", blends: "Grade target" };
+const KIND = { pit: "Pit", resources: "Resource", destinations: "Path", materials: "Material", outputs: "Yield", processes: "Transportation", sinks: "Sink", investments: "Investment", blends: "Grade target" };
 
 let spec = null;         // the problem (see network_spec.py)
 let pit = null;          // its block model: size and columns

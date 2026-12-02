@@ -34,19 +34,19 @@ function renderLeft() {
   $("#left").replaceChildren(
     h("h2", {}, "Add"),
     h("div", { class: "add" },
-      add("Destination", "d", "Where blocks from the pit can be sent", (x, y) => ({ kind: "destinations", id: addDestination(x, y).id })),
+      add("Path", "d", "Where blocks from the pit can be sent", (x, y) => ({ kind: "destinations", id: addDestination(x, y).id })),
       add("Material", "m", "Something made after the pit and used in the same period", (x, y) => ({ kind: "materials", id: addMaterial(x, y, false).id })),
       add("Stockpile", "h", "A material that can be kept from one period to the next", (x, y) => ({ kind: "materials", id: addMaterial(x, y, true).id })),
-      add("Process", "p", "Turns one material into others, moves it or sells it", (x, y) => ({ kind: "processes", id: addProcess(x, y).id })),
+      add("Transportation", "p", "Turns one material into others, moves it or sells it", (x, y) => ({ kind: "processes", id: addProcess(x, y).id })),
       add("Sink", "s", "Where material leaves: a customer, a port or a dump", (x, y) => ({ kind: "sinks", id: addSink(x, y).id })),
-      add("Optional plant", "o", "A process that has to be paid for and built first", (x, y) => {
+      add("Optional plant", "o", "A transportation step that has to be paid for and built first", (x, y) => {
         const r = addResource("New plant", 0), p = addProcess(x, y, r.name);
         p.use[r.id] = 1;
         addInvestment(r);
         return { kind: "processes", id: p.id };
       }),
-      add("Optional destination", "o", "Somewhere to send blocks that has to be paid for and built first", (x, y) => {
-        const d = addDestination(x, y), r = addResource("New destination", 0);
+      add("Optional path", "o", "Somewhere to send blocks that has to be paid for and built first", (x, y) => {
+        const d = addDestination(x, y), r = addResource("New path", 0);
         d.name = newName("destinations", r.name);
         d.use[r.id] = blockTonnes();
         addInvestment(r);
@@ -250,7 +250,7 @@ function sizeText() {
   const z = check.size;
   if (!z) return "";
   const builds = z.build_variables ? ` There are ${commas(z.patterns)} build plans to choose from.` : "";
-  return `${short(z.block_variables)} block choices (${short(z.blocks)} blocks × ${z.destinations} destinations × ${z.periods} periods) and ${commas(z.flow_variables)} process flows.${builds}`;
+  return `${short(z.block_variables)} block choices (${short(z.blocks)} blocks × ${z.destinations} paths × ${z.periods} periods) and ${commas(z.flow_variables)} transportation flows.${builds}`;
 }
 function renderIssues() {  // new messages, without touching what is being typed
   if (!sel) { $("#issues")?.replaceChildren(...issueList()); $("#size")?.replaceChildren(sizeText()); }
@@ -339,7 +339,7 @@ function renameField(f, input) {
 function destinationPanel(d) {
   const made = spec.outputs.filter((o) => o.destination === d.id), free = spec.materials.filter((m) => !made.some((o) => o.material === m.id));
   return [
-    titlebar("Destination", d.name), issuesFor("destinations", d.id), resultsFor("destinations", d), nameField(d), noteField(d),
+    titlebar("Path", d.name), issuesFor("destinations", d.id), resultsFor("destinations", d), nameField(d), noteField(d),
     formulaField("What a block earns here", () => d.profit, (v) => { d.profit = v; }, "profit" + d.id, { empty: "Nothing", hint: "Not counting what is made from it. Costs are negative." }),
     section("What a block makes here", made.map((o) => yieldCard(o, labelOf("materials", o.material))),
       addSelect("Add a material it makes…", free.map((m) => [m.id, m.name]), (id) => { spec.outputs.push({ id: newId("y"), destination: d.id, material: id, yield: blockTonnes() }); })),
@@ -368,7 +368,7 @@ function processPanel(p) {
     Object.keys(p[to]).map((id) => h("div", { class: "card" }, h("div", { class: "cardhead" }, h("b", {}, labelOf(kind, id)), h("span", { class: "hint flat" }, `per ${unit} in`), closeButton(`Remove ${labelOf(kind, id)}`, () => { delete p[to][id]; })), formulaBox(`${labelOf(kind, id)} per ${unit} in`, () => p[to][id], (v) => { p[to][id] = v ?? 0; }, to + p.id + id, { number: true }))),
     addSelect(text, spec[kind].filter((k) => !(k.id in p[to]) && k.id !== p.input).map((k) => [k.id, k.name]), (id) => { p[to][id] = 1; })];
   return [
-    titlebar("Process", p.name), issuesFor("processes", p.id), resultsFor("processes", p), nameField(p), noteField(p, "Leave empty to show its value and whether it is capped."),
+    titlebar("Transportation", p.name), issuesFor("processes", p.id), resultsFor("processes", p), nameField(p), noteField(p, "Leave empty to show its value and whether it is capped."),
     selectField("Takes", spec.materials.map((m) => [m.id, m.name]), () => p.input, (v) => { p.input = v; delete p.outputs[v]; }),
     numberField(`Earns per ${unit} in`, () => p.value, (v) => { p.value = v ?? 0; }, "value" + p.id, { hint: "Costs are negative. What sinks pay is added to this." }),
     periodsField(`Most it can take per period, ${unit}`, () => p.limit, (v) => { p.limit = v; }, "limit" + p.id, { placeholder: "no limit of its own" }),
@@ -386,7 +386,7 @@ function sinkPanel(k) {
 function linkPanel() {
   const { to, id } = sel, p = find("processes", sel.process), kind = to === "sinks" ? "sinks" : "materials", name = labelOf(kind, id);
   const links = [goTo(`Go to ${p.name}`, { kind: "processes", id: p.id }), goTo(`Go to ${name}`, { kind, id })];
-  if (to === "input") return [titlebar("Connection", `${name} → ${p.name}`), h("div", { class: "hint flat", style: "margin-bottom:10px" }, `${p.name} takes ${name}. If you delete this, the process has no input.`), links];
+  if (to === "input") return [titlebar("Connection", `${name} → ${p.name}`), h("div", { class: "hint flat", style: "margin-bottom:10px" }, `${p.name} takes ${name}. If you delete this, the transportation step has no input.`), links];
   return [titlebar("Connection", `${p.name} → ${name}`), numberField(`${name} per ${unitOf(p.input)} of ${labelOf("materials", p.input) || "input"}`, () => p[to][id], (v) => { p[to][id] = v ?? 0; }, to + p.id + id), links];
 }
 function resourcePanel(r) {
@@ -446,5 +446,5 @@ function blendPanel(b) {
     fed.length > 0 && section("What grade that material counts at", fed.map(counted("processes"))),
     section("What reaches", spec.sinks.map((k) => tick("sinks", k))),
     yields.length > 0 && section("Grade at the sink: followed from each block", yields.map(oneYield)),
-    flows.length > 0 && section("Grade at the sink: counted at one grade", h("div", { class: "hint flat", style: "margin-bottom:8px" }, "Each block's grade can't be followed past a stockpile, a split with other sinks, or a process that changes the material."), flows.map(counted("counts"))), copyButton()];
+    flows.length > 0 && section("Grade at the sink: counted at one grade", h("div", { class: "hint flat", style: "margin-bottom:8px" }, "Each block's grade can't be followed past a stockpile, a split with other sinks, or a transportation step that changes the material."), flows.map(counted("counts"))), copyButton()];
 }

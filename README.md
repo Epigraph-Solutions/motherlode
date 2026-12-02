@@ -1,7 +1,7 @@
 # Motherlode
 
 Plans open-pit mines: which blocks to dig, when, and where to send them. It can
-model stockpiles, a network of processing steps, plants and destinations you
+model stockpiles, a network of transportation steps, plants and paths you
 might build, and limits on ore grade. You draw the problem on a web page that runs on your own
 computer, press **Solve**, and look at the schedule.
 
@@ -75,7 +75,7 @@ In `src/motherlode`:
 | File | What it does |
 |---|---|
 | `bz.py` | the Bienstock–Zuckerberg (BZ) method and the pit solvers |
-| `bz_stockpiles.py`, `bz_network.py` | add stockpiles, then the processing network |
+| `bz_stockpiles.py`, `bz_network.py` | add stockpiles, then the transportation network |
 | `rounding*.py` | turn the LP's answer into a block-by-block schedule |
 | `minelib.py` | reads MineLib files |
 | `network_spec.py`, `network_solve.py` | problem files, and solving them |

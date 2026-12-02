@@ -47,7 +47,7 @@ function adopt(p, name) {  // start working on another problem
   requestAnimationFrame(fit);
 }
 function newDialog() {
-  const kinds = [["demo", "Processing demo", "Two mill options, a concentrate, tailings, a stockpile and an optional plant"], ["plain", "The pit's own problem", "The destinations and limits in its model file"], ["blank", "Blank", "Only the pit"]];
+  const kinds = [["demo", "Processing demo", "Two mill options, a concentrate, tailings, a stockpile and an optional plant"], ["plain", "The pit's own problem", "The paths and limits in its model file"], ["blank", "Blank", "Only the pit"]];
   let name = instances.some((i) => i.name === spec?.pit.instance) ? spec.pit.instance : instances[0]?.name, kind = "demo";
   const err = h("div", { class: "err" });
   const create = async (e) => {

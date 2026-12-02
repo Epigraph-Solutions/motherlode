@@ -355,7 +355,7 @@ function tableRows() {
   const add = (group, list) => { if (list.length) rows.push([group], ...list); };
   add("Pit", [["Dug, t", r.mined], ...Object.entries(r.destinations).map(([id, v]) => [`${name("destinations", id)}, t`, v])]);
   add("Materials", Object.keys(r.made).flatMap((id) => [[`${name("materials", id)} made, ${unit(id)}`, r.made[id]], [`${name("materials", id)} used, ${unit(id)}`, r.used[id]], ...(stored(item("materials", id)) ? [[`${name("materials", id)} held, ${unit(id)}`, r.held[id]]] : [])]));
-  add("Processes", Object.entries(r.processes).map(([id, v]) => [`${name("processes", id)}, ${unit(item("processes", id)?.input)} in`, v]));
+  add("Transportation", Object.entries(r.processes).map(([id, v]) => [`${name("processes", id)}, ${unit(item("processes", id)?.input)} in`, v]));
   add("Sinks", Object.entries(r.sinks).map(([id, v]) => [name("sinks", id), v]));
   add("Resources", Object.entries(r.resources).flatMap(([id, v]) => [[`${name("resources", id)} used, ${item("resources", id)?.unit || "units"}`, v], ...(r.limits[id].some((x) => x != null) ? [[`${name("resources", id)} limit`, r.limits[id]]] : [])]));
   add("Average grades", r.blends.map((b) => [b.name, b.grade]));

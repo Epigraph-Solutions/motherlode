@@ -187,7 +187,7 @@
   </label>
   <label>Colour
     <select id="colour">
-      <option value="destination">destination</option>
+      <option value="destination">path</option>
       <option value="grade">grade</option>
       <option value="period">average period dug</option>
     </select>
@@ -217,7 +217,7 @@ const VIRIDIS = [[68,1,84],[59,82,139],[33,145,140],[94,201,98],[253,231,37]];
 const PLASMA = [[13,8,135],[126,3,168],[204,71,120],[248,149,64],[240,249,33]];
 const gradeMax = D.grade.reduce((a, b) => Math.max(a, b), 0);
 const destColour = (e) => css(`--dest-${e % 6}`);
-const destName = (e) => (D.destination_names || [])[e] ?? `destination ${e}`;
+const destName = (e) => (D.destination_names || [])[e] ?? `path ${e}`;
 
 // cum[b][t] = fraction of block b dug by the end of period t (0 for blocks never dug).
 const M = D.dug_blocks.length;
@@ -397,7 +397,7 @@ function updateLegend() {
     for (let e = 0; e < D.num_destinations; e++) {
       sw += `<span class="swatch"><i style="background:${destColour(e)}"></i>${destName(e)}</span>`;
     }
-    L.innerHTML = `Destination receiving most of the block<br>${sw}${waste}`;
+    L.innerHTML = `Path taken by most of the block<br>${sw}${waste}`;
   } else if (colourMode === "grade") {
     const stops = VIRIDIS.map((c) => `rgb(${c})`).join(",");
     L.innerHTML = `${labels.grade || "Ore grade (%)"}<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
@@ -677,7 +677,7 @@ function buildNetwork() {
       <div class="chart"></div>`;
     box.appendChild(part);
     const chart = part.querySelector(".chart");
-    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${mat.name}: use by process and amount made each period` }, null);
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${mat.name}: use by transportation step and amount made each period` }, null);
     chart.appendChild(svg);
     const totals = mat.made.map((_, p) => takers.reduce((s, t) => s + t.flow[p], 0));
     const yMax = niceMax(Math.max(...totals, ...mat.made) * 1.05);
@@ -763,7 +763,7 @@ if (narrow.matches && !$("info").classList.contains("hidden") && !$("stock").cla
 }
 if (NET) {
   if (!$("stock").classList.contains("hidden")) $("stockToggle").textContent = "Hide network";
-  $("stockTitle").textContent = "Processing network";
+  $("stockTitle").textContent = "Transportation network";
   $("stockSub").textContent = "What the plants are fed, what each material is made into and where it goes, period by period; storable materials are drawn as heaps beside the pit. Hover a chart for each period's figures.";
   document.querySelector("#info .sub").textContent = "The schedule played back over time. Blocks shrink as they are dug, coloured by where they go; storable materials are drawn as heaps beside the pit, to scale. Drag to orbit, scroll to zoom.";
 }

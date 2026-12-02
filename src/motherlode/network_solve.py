@@ -168,8 +168,8 @@ def solve(path, out=None):
     nB, E = profit.shape
     T = len(discount)
     names = problem.names
-    print(f"{spec.get('name') or pit.name}: {nB:,} blocks, {T} periods, {E} destinations, "
-          f"{len(network.materials)} materials, {len(network.processes)} processes")
+    print(f"{spec.get('name') or pit.name}: {nB:,} blocks, {T} periods, {E} paths, "
+          f"{len(network.materials)} materials, {len(network.processes)} transportation steps")
 
     # Partition seeds: nested pits on each block's best value through the
     # network at guessed prices, as bz_network's demo.

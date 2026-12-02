@@ -7,7 +7,7 @@ let world;
 
 // ---------------------------------------------------------------- geometry
 const SIZE = { pit: [204, 138], destinations: [250, 80], processes: [244, 78], sinks: [112, 84], pill: [128, 90], heap: [130, 98] };
-const HEADS = [["PIT", "z[b, (t, e)]", 122], ["DESTINATIONS", "y[b, e, t]", 485], ["MATERIALS", "balance rows", 853], ["PROCESSES", "x[p, t]", 1182], ["SINKS", "", 1416]];
+const HEADS = [["PIT", 122], ["PATHS", 485], ["MATERIALS", 853], ["TRANSPORTATION", 1182], ["SINKS", 1416]];
 
 function nodeOf(kind, id) {
   const item = kind === "pit" ? spec.pit : find(kind, id);
@@ -229,7 +229,7 @@ function draw() {
     top[u] = Math.max(top[u] || 0, result.period ? Math.max(...f) : e.now);
   }
   world = s("g", {},
-    HEADS.map(([a, b, x]) => [label(x, 0, a, "head"), label(x, 22, b, "headm")]),
+    HEADS.map(([a, x]) => label(x, 0, a, "head")),
     boxes().filter((b) => !b.stray).map(drawBox),
     list.map((e) => drawEdge(e, top[flowUnit(e)] || 1, lit)),
     list.filter((e) => e.first).map((e) => s("circle", { cx: e.dot.x, cy: e.dot.y, r: 6, fill: "var(--dest-line)", "pointer-events": "none", opacity: lit ? 0.28 : null })),
@@ -301,7 +301,7 @@ function captionOf(n) {  // the second line of a destination or process
 }
 function buildText(capital) {
   const r = shown();
-  if (!r) return "OPTIONAL CAPITAL · build[τ]";
+  if (!r) return "OPTIONAL CAPITAL";
   // With several, the one built first.
   const start = (i) => { const k = (r.builds[i.id] || []).findIndex((x) => x > 0.001); return k < 0 ? Infinity : k; };
   const inv = [...capital].sort((a, b) => (start(a) > start(b)) - (start(a) < start(b)))[0], shares = r.builds[inv.id] || [];
@@ -486,17 +486,17 @@ function startLink(e, n) {
 function refuse(a, b) {  // why two kinds of node can't be joined, or null
   const ok = { pit: ["destinations"], destinations: ["materials"], materials: ["processes", "sinks"], processes: ["materials", "sinks"] };
   if (ok[a]?.includes(b)) return null;
-  if (a === "destinations") return "Blocks sent to a destination make a material first. Connect it to a material.";
-  if (a === "materials") return "A material goes into a process, or straight to a sink.";
-  if (a === "processes") return "A process makes a material or sends to a sink.";
+  if (a === "destinations") return "Blocks sent down a path make a material first. Connect it to a material.";
+  if (a === "materials") return "A material goes into a transportation step, or straight to a sink.";
+  if (a === "processes") return "A transportation step makes a material or sends to a sink.";
   return "Those two can't be joined.";
 }
 function connect(n, kind, id) {
   const no = refuse(n.kind, kind);
   if (no) return toast(no);
-  if (n.kind === "pit") return toast("The pit can already send blocks to every destination.");
-  if (n.kind === "materials" && kind === "processes" && n.id in find(kind, id).outputs) return toast("That process already makes this material.");
-  if (n.kind === "processes" && n.item.input === id) return toast("That material is already this process's input.");
+  if (n.kind === "pit") return toast("The pit can already send blocks down every path.");
+  if (n.kind === "materials" && kind === "processes" && n.id in find(kind, id).outputs) return toast("That transportation step already makes this material.");
+  if (n.kind === "processes" && n.item.input === id) return toast("That material is already this transportation step's input.");
   let pick;
   mutate(() => {
     if (n.kind === "destinations") {
@@ -519,7 +519,7 @@ function connect(n, kind, id) {
   select(pick);
 }
 function addDestination(x, y) {
-  const d = { id: newId("d"), name: newName("destinations", "Destination"), profit: "", use: {}, x: Math.round(x), y: Math.round(y) };
+  const d = { id: newId("d"), name: newName("destinations", "Path"), profit: "", use: {}, x: Math.round(x), y: Math.round(y) };
   // Digging costs what it does elsewhere.
   const mining = miningResource();
   if (mining) d.use[mining.id] = spec.destinations[0].use[mining.id];
@@ -533,7 +533,7 @@ function addMaterial(x, y, heap) {
   return m;
 }
 function addProcess(x, y, name, input) {
-  const p = { id: newId("p"), name: newName("processes", name || "Process"), input: input ?? null, outputs: {}, sinks: {}, value: 0, use: {}, limit: null, x: Math.round(x), y: Math.round(y) };
+  const p = { id: newId("p"), name: newName("processes", name || "Transportation"), input: input ?? null, outputs: {}, sinks: {}, value: 0, use: {}, limit: null, x: Math.round(x), y: Math.round(y) };
   spec.processes.push(p);
   return p;
 }
@@ -569,11 +569,11 @@ function offer(n, cx, cy, x, y) {
   });
   const materials = [["Material", "used in the period it is made", into(false)], ["Stockpile", "a material that can be kept", into(true)]];
   menu(cx, cy, {
-    pit: [["Destination", "where blocks can be sent", make(() => ({ kind: "destinations", id: addDestination(x, y - 40).id }))]],
+    pit: [["Path", "where blocks can be sent", make(() => ({ kind: "destinations", id: addDestination(x, y - 40).id }))]],
     destinations: materials,
     materials: [
-      ["Process", "turns it into something else", make(() => ({ kind: "processes", id: addProcess(x, y - 40, null, n.id).id }))],
-      ["Sale or dump", "a process that ends in a sink", make(() => { const p = addProcess(x, y - 40, `Sell ${n.item.name}`, n.id), k = addSink(x + 300, y - 42); p.sinks[k.id] = 1; return { kind: "sinks", id: k.id }; })],
+      ["Transportation", "moves it or turns it into something else", make(() => ({ kind: "processes", id: addProcess(x, y - 40, null, n.id).id }))],
+      ["Sale or dump", "transportation that ends in a sink", make(() => { const p = addProcess(x, y - 40, `Sell ${n.item.name}`, n.id), k = addSink(x + 300, y - 42); p.sinks[k.id] = 1; return { kind: "sinks", id: k.id }; })],
     ],
     processes: [...materials, ["Sink", "a customer, a port or a dump", make(() => { const k = addSink(x, y - 42); n.item.sinks[k.id] = 1; return { kind: "sinks", id: k.id }; })]],
   }[n.kind]);

@@ -279,7 +279,7 @@ function updateLegend() {
     for (let e = 0; e < D.num_destinations; e++) {
       sw += `<span class="swatch"><i style="background:${DEST_COLOURS[e % DEST_COLOURS.length]}"></i>${e}</span> `;
     }
-    L.innerHTML = `Destination receiving most of the block<br>${sw}${waste}`;
+    L.innerHTML = `Path taken by most of the block<br>${sw}${waste}`;
   } else if (colourMode === "grade") {
     const stops = VIRIDIS.map((c) => `rgb(${c})`).join(",");
     L.innerHTML = `${labels.grade || "Ore grade (%)"}<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
@@ -293,7 +293,7 @@ function updateLegend() {
 if (hasDestinations) {
   const option = document.createElement("option");
   option.value = "destination";
-  option.textContent = "destination";
+  option.textContent = "path";
   $("colour").appendChild(option);
 }
 function setTime(t) {
