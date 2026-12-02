@@ -24,7 +24,7 @@ import jaddle.jaddle_linear as jl
 import jaddle.jaddle_optimisers as jo
 from jaddle.jaddle_basic_types import SaddleState
 
-from mine_planning import paths
+from motherlode import paths
 
 
 @contextmanager

@@ -10,7 +10,7 @@ import urllib.request
 import numpy as np
 import pytest
 
-from mine_planning import network_spec, paths
+from motherlode import network_spec, paths
 
 SIDE, DEPTH = 5, 3
 
@@ -43,15 +43,15 @@ def home(tmp_path, monkeypatch):
         "NRESOURCE_SIDE_CONSTRAINTS: 2", "NGENERAL_SIDE_CONSTRAINTS: 0", "DISCOUNT_RATE: 0.1",
         "OBJECTIVE_FUNCTION:", *profit, "RESOURCE_CONSTRAINT_COEFFICIENTS:", *use,
         "RESOURCE_CONSTRAINT_LIMITS:", *limits, "EOF"]) + "\n")
-    monkeypatch.setenv("MINE_PLANNING_HOME", str(tmp_path))
+    monkeypatch.setenv("MOTHERLODE_HOME", str(tmp_path))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     return tmp_path
 
 
 def test_home_folder(tmp_path, monkeypatch):
-    monkeypatch.delenv("MINE_PLANNING_HOME", raising=False)
+    monkeypatch.delenv("MOTHERLODE_HOME", raising=False)
     monkeypatch.chdir(tmp_path)
-    assert paths.home() == paths.Path.home() / "mine-planning"
+    assert paths.home() == paths.Path.home() / "motherlode"
     (tmp_path / "data" / "minelib").mkdir(parents=True)
     assert paths.home() == tmp_path
 
@@ -61,7 +61,7 @@ def test_solve(home):
     spec = network_spec.TEMPLATES["plain"](network_spec.load_pit("tiny"))
     spec["solve"].update(restarts=2, highs="always")
     (home / "tiny.json").write_text(json.dumps(spec))
-    done = subprocess.run([sys.executable, "-m", "mine_planning", "solve", "tiny.json"], cwd=home,
+    done = subprocess.run([sys.executable, "-m", "motherlode", "solve", "tiny.json"], cwd=home,
                           capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stdout + done.stderr
     stages = json.loads((home / "runs" / "tiny" / "result.json").read_text())["stages"]
@@ -74,7 +74,7 @@ def test_solve(home):
 def test_page(home):
     """The command serves the page, all its files, and the mine."""
     port = 18765
-    server = subprocess.Popen([sys.executable, "-m", "mine_planning", "--no-browser", "--port", str(port)],
+    server = subprocess.Popen([sys.executable, "-m", "motherlode", "--no-browser", "--port", str(port)],
                               stdout=subprocess.DEVNULL, env=os.environ)
     get = lambda path: urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=60).read().decode()  # noqa: E731
     try:

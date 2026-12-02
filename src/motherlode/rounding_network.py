@@ -29,8 +29,8 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import Bounds, LinearConstraint, linprog, milp
 
-from mine_planning import rounding
-from mine_planning.rounding_stockpiles import schedule_to_lp
+from motherlode import rounding
+from motherlode.rounding_stockpiles import schedule_to_lp
 
 __all__ = ["best_schedule", "best_flows", "check", "schedule_to_lp", "topo_profit", "topo_limits"]
 

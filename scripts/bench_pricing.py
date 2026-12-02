@@ -22,13 +22,13 @@ from time import perf_counter
 
 import numpy as np
 
-from mine_planning import paths
+from motherlode import paths
 
 SOLVERS = ("ortools", "gpu", "gpu-cold", "jaddle")
 
 
 def make_solver(name, n, arcs):
-    from mine_planning import bz
+    from motherlode import bz
 
     if name in ("ortools", "gpu"):
         return bz.max_flow_closure(name, n, arcs)  # gpu: warm started
@@ -47,8 +47,8 @@ def build_problems(name, data_dir, out_path):
     import jaddle.jaddle_optimisers as jo
 
     jo.configure_jax("float64")
-    from mine_planning import bz
-    from mine_planning import minelib
+    from motherlode import bz
+    from motherlode import minelib
 
     start = perf_counter()
     inst = minelib.load(data_dir, name, "cpit")

@@ -1,7 +1,7 @@
 """Solve a problem file (see ``network_spec.py``) with ``bz_network.py``, and
 write what came out of it.
 
-    mine-planning solve problem.json [output directory]
+    motherlode solve problem.json [output directory]
 
 The output directory (default ``runs/<problem file's name>``) gets
 ``result.json`` (what the studio draws: flows, stocks, resource
@@ -26,7 +26,7 @@ from time import perf_counter
 
 import numpy as np
 
-from mine_planning import paths
+from motherlode import paths
 
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
@@ -118,7 +118,7 @@ def solve(path, out=None):
     """Solve the problem file ``path`` into the folder ``out``."""
     sys.stdout.reconfigure(line_buffering=True)
 
-    from mine_planning import network_spec as ns
+    from motherlode import network_spec as ns
 
     spec = json.loads(Path(path).read_text())
     out = Path(out) if out else paths.runs() / Path(path).stem
@@ -141,11 +141,11 @@ def solve(path, out=None):
     import jax
     from scipy.optimize import linprog
 
-    from mine_planning import bz
-    from mine_planning import bz_network as bzn
-    from mine_planning import bz_stockpiles as bzs
-    from mine_planning import minelib
-    from mine_planning import rounding_network
+    from motherlode import bz
+    from motherlode import bz_network as bzn
+    from motherlode import bz_stockpiles as bzs
+    from motherlode import minelib
+    from motherlode import rounding_network
 
     jo.configure_jax("float32" if crude else "float64")
     tol = 1e-3 if crude else 1e-7

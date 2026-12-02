@@ -27,7 +27,7 @@ async function api(path, body) {
   try {
     r = await fetch(path, body === undefined ? {} : post);
   } catch {
-    throw new Error("The studio's server isn't answering. Is mine-planning still running?");
+    throw new Error("Motherlode isn't answering. Is it still running?");
   }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || r.statusText);

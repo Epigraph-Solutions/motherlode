@@ -28,7 +28,7 @@ sits at whichever bound its reduced cost favours.
 Run it as a script for a demo on MineLib's newman1 PCPSP with a synthetic
 low-grade stockpile:
 
-    python -m mine_planning.bz_stockpiles [name] [data directory] [--capacity 0 2e6 inf] [--mill-scale 0.6] [--crude]
+    python -m motherlode.bz_stockpiles [name] [data directory] [--capacity 0 2e6 inf] [--mill-scale 0.6] [--crude]
                              [--max-flow ortools|gpu] [--master-buckets 1]
                              [--no-pit-reduction] [--pricing-memory 0.5]
 
@@ -63,7 +63,7 @@ import scipy.sparse as sp
 
 import jaddle.jaddle_linear as jl
 
-from mine_planning import bz, paths
+from motherlode import bz, paths
 
 
 @dataclass
@@ -806,7 +806,7 @@ if __name__ == "__main__":
     import jaddle.jaddle_optimisers as jo
     from scipy.optimize import linprog
 
-    from mine_planning import minelib
+    from motherlode import minelib
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("name", nargs="?", default="newman1")
@@ -1193,7 +1193,7 @@ if __name__ == "__main__":
     gc.collect()
 
     if args.schedule:
-        from mine_planning import rounding_stockpiles
+        from motherlode import rounding_stockpiles
 
     for i, run in enumerate(runs if args.schedule else []):
         capacity = run["capacity"]

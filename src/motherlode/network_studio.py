@@ -1,7 +1,7 @@
 """A local web page for drawing, checking and solving problems for
 ``bz_network.py``.
 
-    mine-planning [--port 8765] [--no-browser] [--home FOLDER]
+    motherlode [--port 8765] [--no-browser] [--home FOLDER]
 
 Serves the page in ``pages/studio/`` on this machine only. Problems are saved as
 ``problems/<name>.json`` (see ``network_spec.py`` for what is in them) and
@@ -23,8 +23,8 @@ from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from mine_planning import network_spec as ns
-from mine_planning import paths
+from motherlode import network_spec as ns
+from motherlode import paths
 
 STUDIO = paths.PAGES / "studio"
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.,()+-]{0,79}\Z")
@@ -79,7 +79,7 @@ class Solver:
             (folder / "problem.json").write_text(json.dumps(spec, indent=1))
             self.process = subprocess.Popen(
                 paths.module_command("network_solve", folder / "problem.json", folder, "--events"),
-                cwd=paths.home(), env={**os.environ, "MINE_PLANNING_HOME": str(paths.home()), "PYTHONUNBUFFERED": "1"},
+                cwd=paths.home(), env={**os.environ, "MOTHERLODE_HOME": str(paths.home()), "PYTHONUNBUFFERED": "1"},
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 text=True, errors="replace", start_new_session=True)
             self.run, self.lines, self.status = run, [], "running"
@@ -154,7 +154,7 @@ def run_summary(folder):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "NetworkStudio"
+    server_version = "Motherlode"
 
     def log_message(self, *args):
         pass
@@ -239,12 +239,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send((STUDIO / "index.html").read_bytes(), kind="text/html; charset=utf-8")
 
     def page_file(self, path):
-        """A script or style sheet of the page."""
+        """A script, style sheet or picture of the page."""
         name = path.removeprefix("/studio/")
-        kind = {"js": "text/javascript", "css": "text/css"}.get(name.rsplit(".", 1)[-1])
+        kind = {"js": "text/javascript", "css": "text/css", "png": "image/png"}.get(name.rsplit(".", 1)[-1])
         if kind is None or not re.match(r"[a-z]+\.[a-z]+\Z", name) or not (STUDIO / name).is_file():
             raise Refused("Not found", 404)
-        self.send((STUDIO / name).read_bytes(), kind=f"{kind}; charset=utf-8")
+        self.send((STUDIO / name).read_bytes(), kind=kind if name.endswith(".png") else f"{kind}; charset=utf-8")
 
     def instances(self, _):
         self.send(dict(instances=ns.list_instances(), functions=ns.FUNCTIONS, data=str(paths.minelib_data())))
@@ -369,7 +369,7 @@ def serve(port=8765, browser=True):
     paths.minelib_data().mkdir(parents=True, exist_ok=True)
     server = Server(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"Network studio: {url}  (Ctrl+C to quit)")
+    print(f"Motherlode: {url}  (Ctrl+C to quit)")
     print(f"Mines, problems and results are in {paths.home()}")
     if browser:
         threading.Timer(0.3, webbrowser.open, (url,)).start()

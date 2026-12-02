@@ -336,7 +336,7 @@ function follow(run, again = false) {
       } catch {
         job.status = "failed";
         job.stage = "";
-        toast("Lost touch with the studio's server.");
+        toast("Lost touch with Motherlode.");
         renderTop();
         renderDrawer();
       }

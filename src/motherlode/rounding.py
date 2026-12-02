@@ -45,7 +45,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import linprog
 
-from mine_planning import paths
+from motherlode import paths
 
 
 @dataclass

@@ -44,8 +44,8 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import linprog
 
-from mine_planning import bz_stockpiles as bzs
-from mine_planning import rounding
+from motherlode import bz_stockpiles as bzs
+from motherlode import rounding
 
 
 def _all_destinations(lp, profit, uses):

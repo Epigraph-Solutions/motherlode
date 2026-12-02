@@ -70,7 +70,7 @@ import jaddle.jaddle_linear as jl
 from jaddle.jaddle_basic_types import SaddleState
 import json
 
-from mine_planning import paths
+from motherlode import paths
 
 OUT_DIR = paths.outputs("synthetic")  # plots and viewer pages
 

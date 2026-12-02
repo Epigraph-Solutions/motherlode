@@ -8,6 +8,10 @@ function icon(kind) {
   const shape = { d: () => rect("dest"), m: () => rect("mat", false, 8, 28, 9), h: () => s("path", { d: "M22 3L37 23H7Z", style: style("mat") }), p: () => rect("proc"), s: () => rect("sink", false, 10, 24), o: () => rect("opt", true) }[kind]();
   return s("svg", { viewBox: "0 0 44 26", "aria-hidden": "true" }, shape);
 }
+// Kept as one element, so the logos don't flicker when the panel is redrawn.
+const credit = h("footer", { class: "credit" },
+  h("a", { href: "https://github.com/BrendanVR/Jaddle", target: "_blank", rel: "noopener", title: "Powered by Jaddle" }, h("img", { src: "/studio/jaddle.png", alt: "" }), h("span", {}, h("small", {}, "Powered by"), "Jaddle")),
+  h("div", { title: "Epigraph Solutions" }, h("img", { src: "/studio/epigraph.png", alt: "" }), h("span", {}, "Epigraph", h("br"), "Solutions")));
 function renderLeft() {
   const add = (name, ic, title, f) => h("button", { title, onclick: () => {
     const [x, y] = viewCenter();
@@ -52,7 +56,8 @@ function renderLeft() {
     h("h2", {}, "Investments", plus("Add an investment: capacity that can be bought", newInvestment)),
     rows("investments", (i) => short(valueOf("investments", i.id, "capex", i.capex))),
     h("h2", {}, "Grade targets", plus("Add a grade target: limits on the average grade of a feed", newBlend)),
-    rows("blends", (b) => [typeof b.lower === "number" && `≥ ${b.lower}`, typeof b.upper === "number" && `≤ ${b.upper}`].filter(Boolean).join(", ")));
+    rows("blends", (b) => [typeof b.lower === "number" && `≥ ${b.lower}`, typeof b.upper === "number" && `≤ ${b.upper}`].filter(Boolean).join(", ")),
+    credit);
 }
 function renderTop() {
   if (document.activeElement !== $("#name")) $("#name").value = spec.name || "";

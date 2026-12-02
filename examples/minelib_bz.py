@@ -68,8 +68,8 @@ import numpy as np
 from scipy.optimize import linprog
 from time import perf_counter
 
-from mine_planning import bz
-from mine_planning import minelib, paths
+from motherlode import bz
+from motherlode import minelib, paths
 
 PROBLEM = "cpit"  # or "pcpsp"; the --problem option overrides this
 argv = [a for a in sys.argv[1:] if a != "--crude"]
@@ -523,7 +523,7 @@ print(f"Saved {out}")
 # optimum bounds every schedule, so the gap to it measures the schedule's
 # quality.
 if ROUND_TO_SCHEDULE:
-    from mine_planning import rounding
+    from motherlode import rounding
 
     print("TopoSort schedules:")
     schedule = rounding.best_schedule(

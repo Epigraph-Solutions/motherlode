@@ -17,4 +17,4 @@ __pycache__/
 *.jpg
 *.html
 *.css
-!/src/mine_planning/pages/**
+!/src/motherlode/pages/**

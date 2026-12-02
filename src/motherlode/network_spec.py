@@ -47,7 +47,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mine_planning import minelib, paths
+from motherlode import minelib, paths
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
@@ -553,7 +553,7 @@ class _Compiler:
     # ----------------------------------------------------------------
 
     def compile(self):
-        from mine_planning import bz_network as bzn
+        from motherlode import bz_network as bzn
 
         issues, lists, T, n = self.issues, self.lists, self.T, self.formulas.n
         p = self.spec["pit"]

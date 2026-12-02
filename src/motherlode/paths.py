@@ -2,11 +2,11 @@
 
 The *home folder* holds the mines (``data/minelib/<name>/``), the saved
 problems (``problems/``), the studio's solves (``runs/``) and the scripts'
-plots and pages (``outputs/``). It is ``$MINE_PLANNING_HOME`` if set, else the
-current folder if it has ``data/minelib`` in it, else ``~/mine-planning``.
+plots and pages (``outputs/``). It is ``$MOTHERLODE_HOME`` if set, else the
+current folder if it has ``data/minelib`` in it, else ``~/motherlode``.
 
 The *cache folder* holds what can be made again: the compiled GPU solver and
-temporary files. It is ``~/.cache/mine-planning`` (``$XDG_CACHE_HOME`` is
+temporary files. It is ``~/.cache/motherlode`` (``$XDG_CACHE_HOME`` is
 respected).
 """
 
@@ -18,10 +18,10 @@ PAGES = Path(__file__).resolve().parent / "pages"
 
 
 def home():
-    if os.environ.get("MINE_PLANNING_HOME"):
-        return Path(os.environ["MINE_PLANNING_HOME"]).expanduser().resolve()
+    if os.environ.get("MOTHERLODE_HOME"):
+        return Path(os.environ["MOTHERLODE_HOME"]).expanduser().resolve()
     here = Path.cwd()
-    return here if (here / "data" / "minelib").is_dir() else Path.home() / "mine-planning"
+    return here if (here / "data" / "minelib").is_dir() else Path.home() / "motherlode"
 
 
 def minelib_data():
@@ -45,7 +45,7 @@ def outputs(name):
 
 def cache():
     """The cache folder, made if it isn't there."""
-    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mine-planning"
+    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "motherlode"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -53,4 +53,4 @@ def cache():
 def module_command(name, *args):
     """The command that runs a module of this package in its own process.
     ``-P`` keeps the current folder's files from being imported by mistake."""
-    return [sys.executable, "-P", "-m", f"mine_planning.{name}", *map(str, args)]
+    return [sys.executable, "-P", "-m", f"motherlode.{name}", *map(str, args)]

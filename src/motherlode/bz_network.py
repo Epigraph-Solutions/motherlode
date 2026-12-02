@@ -56,7 +56,7 @@ plant A with two options, one making concentrate B and a tailings stream C
 slower; B goes to port by conveyor (limited) or road train (dearer); and
 plant 2 is an optional investment.
 
-    python -m mine_planning.bz_network [name] [data directory] [--mill-scale 0.6]
+    python -m motherlode.bz_network [name] [data directory] [--mill-scale 0.6]
                          [--invest CAPEX FIRST LAST] [--plant2 TONNES] [--crude]
                          [--restarts N] [--no-schedule] [--max-solves 12]
 """
@@ -70,8 +70,8 @@ import scipy.sparse as sp
 
 import jaddle.jaddle_linear as jl
 
-from mine_planning import bz, paths
-from mine_planning import bz_stockpiles as bzs
+from motherlode import bz, paths
+from motherlode import bz_stockpiles as bzs
 
 
 @dataclass
@@ -1056,7 +1056,7 @@ if __name__ == "__main__":
     import jaddle.jaddle_optimisers as jo
     from scipy.optimize import linprog
 
-    from mine_planning import minelib
+    from motherlode import minelib
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("name", nargs="?", default="newman1")
@@ -1207,7 +1207,7 @@ if __name__ == "__main__":
     print_network(lp, result["z"], result["u"])
 
     # Viewer pages, in the mine's folder.
-    from mine_planning import rounding_network
+    from motherlode import rounding_network
 
     grade_label, grade = minelib.colour_values(args.name, instance.blocks, block_value)
     out_dir = paths.outputs(args.name)

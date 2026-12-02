@@ -1,9 +1,11 @@
-# Mine planning
+# Motherlode
 
 Plans open-pit mines: which blocks to dig, when, and where to send them. It can
 model stockpiles, a network of processing steps, plants you might build, and
 limits on ore grade. You draw the problem on a web page that runs on your own
 computer, press **Solve**, and look at the schedule.
+
+Powered by [Jaddle](https://github.com/BrendanVR/Jaddle), from Epigraph Solutions.
 
 ## Install
 
@@ -42,15 +44,15 @@ unzip its files there.
 `data` goes in your *home folder*, along with `problems` (saved problems),
 `runs` (results) and `outputs` (the scripts' plots and pages). The home folder is:
 
-1. the one you give with `--home FOLDER`, or in `MINE_PLANNING_HOME`;
+1. the one you give with `--home FOLDER`, or in `MOTHERLODE_HOME`;
 2. otherwise the folder you're in, if it has `data/minelib`;
-3. otherwise `~/mine-planning`.
+3. otherwise `~/motherlode`.
 
 ## Use
 
 ```
-.venv/bin/mine-planning                       # open the page in your browser
-.venv/bin/mine-planning solve problem.json    # solve a saved problem
+.venv/bin/motherlode                       # open the page in your browser
+.venv/bin/motherlode solve problem.json    # solve a saved problem
 ```
 
 `problems/Newman1 processing demo.json` is an example. It needs newman1.
@@ -61,13 +63,13 @@ On a processor-only install, keep **Pit solver** set to OR-Tools.
 
 | Folder | What it holds |
 |---|---|
-| `src/mine_planning` | the program |
+| `src/motherlode` | the program |
 | `examples` | walk-throughs of the method, written as notebook-style scripts |
 | `scripts` | a solver benchmark, and a converter to MPS files |
 | `tests` | quick checks |
 | `problems` | example problems |
 
-In `src/mine_planning`:
+In `src/motherlode`:
 
 | File | What it does |
 |---|---|
@@ -86,5 +88,5 @@ In `src/mine_planning`:
 .venv/bin/pip install -e ".[dev,examples]"
 .venv/bin/pytest
 .venv/bin/python examples/minelib_bz.py newman1
-.venv/bin/python -m mine_planning.bz_network newman1 --help
+.venv/bin/python -m motherlode.bz_network newman1 --help
 ```

@@ -5,7 +5,7 @@ OR-Tools and highspy both export HiGHS's C++ symbols, from incompatible
 versions, so they can't be loaded in the same process: whichever is imported
 second fails. Jaddle's crossover needs highspy, so the max flow runs here, in
 a separate process that only imports NumPy and OR-Tools. The parent starts
-it as ``python -m mine_planning.workers.ortools_flow <fd>``, where ``fd`` is its end of a socket
+it as ``python -m motherlode.workers.ortools_flow <fd>``, where ``fd`` is its end of a socket
 pair.
 """
 
