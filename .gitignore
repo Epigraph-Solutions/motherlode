@@ -8,3 +8,5 @@
 /__pycache__
 /data
 !mine_viewer*_template.html
+!studio/*
+/runs

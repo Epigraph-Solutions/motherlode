@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Network Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M2 8h16l-3 14H5z' fill='%23dff4ea' stroke='%231f9a78' stroke-width='2.5'/%3E%3Cpath d='M18 14h8' stroke='%2316233f' stroke-width='2.5'/%3E%3Ccircle cx='27' cy='14' r='3.5' fill='%2316233f'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/studio/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 8h16l-3 14H5z" fill="var(--mat-fill)" stroke="var(--mat-line)" stroke-width="2.2"/><path d="M18 14h8" stroke="var(--text)" stroke-width="2.2"/><circle cx="27" cy="14" r="3.5" fill="var(--text)"/></svg>Network Studio</div>
+  <div class="sep"></div>
+  <input id="name" type="text" aria-label="Problem name" spellcheck="false">
+  <span id="dirty"></span>
+  <span class="gap"></span>
+  <button class="btn quiet" id="bNew">New</button>
+  <button class="btn quiet" id="bOpen">Open</button>
+  <button class="btn quiet" id="bSave" title="Ctrl+S">Save</button>
+  <button class="btn quiet" id="bMore" aria-haspopup="menu">More</button>
+  <div class="sep"></div>
+  <button class="btn quiet" id="bUndo" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+  <button class="btn quiet" id="bRedo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
+  <button class="btn quiet" id="bTheme" title="Light or dark" aria-label="Light or dark">◐</button>
+  <div class="sep"></div>
+  <button id="status" title="What the checks found">…</button>
+  <button class="btn primary" id="bSolve" title="Ctrl+Enter">Solve</button>
+</header>
+<aside id="left"></aside>
+<main id="mid">
+  <svg id="svg" aria-label="The processing network"></svg>
+  <div id="hint">Drag a node's round handle to connect it. Drop it on empty space to add the next step.</div>
+  <div id="tools">
+    <button class="btn" id="bWide" aria-pressed="false" title="Hide or show the side panels">Full width</button>
+    <button class="btn" id="bTidy" title="Arrange the drawing in columns">Tidy up</button>
+    <button class="btn" id="bFit" title="Show everything">Fit</button>
+    <button class="btn" id="bOut" aria-label="Zoom out">−</button>
+    <button class="btn" id="bIn" aria-label="Zoom in">+</button>
+  </div>
+</main>
+<aside id="right"></aside>
+<section id="drawer" class="closed" aria-label="Results"><div id="bar"></div><div id="body"></div></section>
+<div id="tip"></div>
+<div id="toast" role="status"></div>
+<dialog id="dlg"></dialog>
+<script src="/studio/core.js"></script>
+<script src="/studio/draw.js"></script>
+<script src="/studio/panels.js"></script>
+<script src="/studio/results.js"></script>
+<script src="/studio/main.js"></script>
+</body>
+</html>

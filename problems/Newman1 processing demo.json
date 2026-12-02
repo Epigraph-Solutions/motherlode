@@ -1,0 +1,303 @@
+{
+ "format": 1,
+ "name": "Newman1 processing demo",
+ "notes": "",
+ "pit": {
+  "instance": "newman1",
+  "name": "Open pit",
+  "periods": 6,
+  "discount_rate": 0.08,
+  "tonnes": "tonnes",
+  "grade": "c1",
+  "grade_label": "Ore grade",
+  "fields": [
+   {
+    "name": "tonnes",
+    "formula": "use0_0"
+   },
+   {
+    "name": "margin",
+    "formula": "profit1 - profit0"
+   },
+   {
+    "name": "v",
+    "formula": "max(margin, 0) / 1000"
+   },
+   {
+    "name": "ore",
+    "formula": "v > 0"
+   },
+   {
+    "name": "margin_t",
+    "formula": "divide(margin, tonnes)"
+   },
+   {
+    "name": "lg_low",
+    "formula": "quantile(margin_t, 0.2, margin_t > 0)"
+   },
+   {
+    "name": "lg_high",
+    "formula": "quantile(margin_t, 0.5, margin_t > 0)"
+   },
+   {
+    "name": "low_grade",
+    "formula": "margin_t >= lg_low and margin_t <= lg_high"
+   }
+  ],
+  "x": 20,
+  "y": 250
+ },
+ "resources": [
+  {
+   "id": "mining",
+   "name": "Mining",
+   "unit": "t",
+   "lower": null,
+   "upper": 2000000,
+   "box": false
+  },
+  {
+   "id": "mill",
+   "name": "Plant A",
+   "unit": "t",
+   "lower": null,
+   "upper": 660000,
+   "box": true
+  },
+  {
+   "id": "conveyor",
+   "name": "Conveyor",
+   "unit": "units",
+   "lower": null,
+   "upper": "total(v) / 3 / 6",
+   "box": false
+  },
+  {
+   "id": "plant2",
+   "name": "Plant 2",
+   "unit": "t",
+   "lower": null,
+   "upper": 0,
+   "box": false
+  }
+ ],
+ "destinations": [
+  {
+   "id": "waste",
+   "name": "Waste dump",
+   "note": "mining cost only",
+   "profit": "profit0",
+   "use": {
+    "mining": "tonnes"
+   },
+   "x": 360,
+   "y": 60
+  },
+  {
+   "id": "opt1",
+   "name": "Option 1",
+   "note": "1.0× mill time",
+   "profit": "profit0",
+   "use": {
+    "mining": "use0_1",
+    "mill": "use1_1"
+   },
+   "x": 360,
+   "y": 385
+  },
+  {
+   "id": "opt2",
+   "name": "Option 2",
+   "note": "1.3× mill time",
+   "profit": "profit0",
+   "use": {
+    "mining": "use0_1",
+    "mill": "1.3 * use1_1"
+   },
+   "x": 360,
+   "y": 235
+  },
+  {
+   "id": "lgpile",
+   "name": "Low-grade stockpile",
+   "note": "waste cost · LG band",
+   "profit": "profit0",
+   "use": {
+    "mining": "tonnes"
+   },
+   "x": 360,
+   "y": 720
+  }
+ ],
+ "materials": [
+  {
+   "id": "B",
+   "name": "B",
+   "unit": "unit",
+   "note": "concentrate",
+   "capacity": 0,
+   "x": 790,
+   "y": 200
+  },
+  {
+   "id": "C",
+   "name": "C",
+   "unit": "t",
+   "note": "tailings",
+   "capacity": "inf",
+   "x": 790,
+   "y": 520
+  },
+  {
+   "id": "LG",
+   "name": "LG",
+   "unit": "t",
+   "note": "LG ore",
+   "capacity": 2000000,
+   "x": 730,
+   "y": 720
+  }
+ ],
+ "outputs": [
+  {
+   "id": "o1",
+   "destination": "opt1",
+   "material": "B",
+   "yield": "0.80 * v"
+  },
+  {
+   "id": "o2",
+   "destination": "opt1",
+   "material": "C",
+   "yield": "where(ore, 0.5 * tonnes, 0)"
+  },
+  {
+   "id": "o3",
+   "destination": "opt2",
+   "material": "B",
+   "yield": "0.95 * v"
+  },
+  {
+   "id": "o4",
+   "destination": "lgpile",
+   "material": "LG",
+   "yield": "where(low_grade, tonnes, 0)"
+  }
+ ],
+ "processes": [
+  {
+   "id": "conv",
+   "name": "B to port: conveyor",
+   "input": "B",
+   "outputs": {},
+   "sinks": {
+    "port": 1
+   },
+   "value": -20,
+   "use": {
+    "conveyor": 1
+   },
+   "limit": null,
+   "x": 1060,
+   "y": 60
+  },
+  {
+   "id": "road",
+   "name": "B to port: road train",
+   "input": "B",
+   "outputs": {},
+   "sinks": {
+    "port": 1
+   },
+   "value": -60,
+   "use": {},
+   "limit": null,
+   "x": 1060,
+   "y": 200
+  },
+  {
+   "id": "cdump",
+   "name": "C dump",
+   "input": "C",
+   "outputs": {},
+   "sinks": {
+    "dump": 1
+   },
+   "value": -1,
+   "use": {},
+   "limit": null,
+   "x": 1060,
+   "y": 590
+  },
+  {
+   "id": "p2",
+   "name": "Plant 2",
+   "input": "C",
+   "outputs": {
+    "B": "0.3 * total(v) / total(0.5 * tonnes, ore)"
+   },
+   "sinks": {},
+   "value": -2,
+   "use": {
+    "plant2": 1
+   },
+   "limit": null,
+   "x": 1060,
+   "y": 410
+  },
+  {
+   "id": "reclaim",
+   "name": "Reclaim LG ore",
+   "note": "mill time · rehandle",
+   "input": "LG",
+   "outputs": {
+    "B": "0.80 * lowest(margin_t, low_grade) / 1000",
+    "C": 0.5
+   },
+   "sinks": {},
+   "value": "-0.05 * lowest(margin_t, low_grade)",
+   "use": {
+    "mill": "total(use1_1, low_grade) / total(tonnes, low_grade)"
+   },
+   "limit": null,
+   "x": 360,
+   "y": 550
+  }
+ ],
+ "sinks": [
+  {
+   "id": "port",
+   "name": "Port",
+   "price": 1000,
+   "x": 1360,
+   "y": 125
+  },
+  {
+   "id": "dump",
+   "name": "Dump",
+   "price": 0,
+   "x": 1360,
+   "y": 590
+  }
+ ],
+ "investments": [
+  {
+   "id": "build2",
+   "name": "Plant 2",
+   "resource": "plant2",
+   "added": 220000,
+   "capex": 500000,
+   "first": 2,
+   "last": 5
+  }
+ ],
+ "blends": [],
+ "solve": {
+  "precision": "accurate",
+  "max_flow": "ortools",
+  "schedule": true,
+  "restarts": 0,
+  "max_solves": 12,
+  "highs": "auto"
+ }
+}

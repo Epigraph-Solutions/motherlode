@@ -1,0 +1,390 @@
+"""A local web page for drawing, checking and solving problems for
+``bz_network.py``.
+
+    python network_studio.py [--port 8765] [--no-browser]
+
+Serves the page in ``studio/`` on this machine only. Problems are saved as
+``problems/<name>.json`` (see ``network_spec.py`` for what is in them) and
+each solve gets a folder in ``runs/``: the problem, the log, ``result.json``
+and the viewer pages. A solve is its own process (``network_solve.py``), so
+it can be stopped, and a crash in it doesn't take the page down.
+"""
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import network_spec as ns
+
+HERE = Path(__file__).resolve().parent
+PROBLEMS, RUNS = HERE / "problems", HERE / "runs"
+SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.,()+-]{0,79}\Z")
+MAX_BODY = 8 << 20
+load_lock = threading.Lock()
+
+
+@lru_cache(maxsize=2)
+def _load(name):
+    return ns.load_pit(name)
+
+
+def load_pit(name):
+    with load_lock:  # so two requests don't read the same big file twice
+        return _load(name)
+
+
+class Refused(Exception):
+    def __init__(self, message, status=400):
+        self.status = status
+        super().__init__(message)
+
+
+def safe_name(name):
+    name = str(name or "").strip()
+    if not SAFE.match(name) or name.endswith("."):
+        raise Refused("Use letters, digits, spaces and - _ . , ( ) + in the name (80 characters at most)")
+    return name
+
+
+# --------------------------------------------------------------------------
+# Solving: one process at a time.
+
+
+class Solver:
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.process, self.run, self.lines, self.status = None, None, [], "idle"
+
+    def start(self, spec):
+        with self.lock:
+            if self.status == "running":
+                raise Refused("A solve is already running. Stop it first.", 409)
+            slug = re.sub(r"[^A-Za-z0-9_-]+", "-", str(spec.get("name") or "problem")).strip("-")[:40] or "problem"
+            stamp = run = time.strftime("%Y%m%d-%H%M%S") + "_" + slug
+            k = 1
+            while (RUNS / run).exists():
+                k += 1
+                run = f"{stamp}-{k}"
+            folder = RUNS / run
+            folder.mkdir(parents=True)
+            (folder / "problem.json").write_text(json.dumps(spec, indent=1))
+            self.process = subprocess.Popen(
+                [sys.executable, "-u", str(HERE / "network_solve.py"), str(folder / "problem.json"), str(folder), "--events"],
+                cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                text=True, errors="replace", start_new_session=True)
+            self.run, self.lines, self.status = run, [], "running"
+            threading.Thread(target=self._follow, args=(self.process, folder), daemon=True).start()
+            return run
+
+    def _follow(self, process, folder):
+        with open(folder / "log.txt", "w") as log:
+            for line in process.stdout:
+                line = line.rstrip("\n")
+                if not line.startswith("@@"):
+                    log.write(line + "\n")
+                with self.lock:
+                    self.lines.append(line)
+                    self.lock.notify_all()
+        code = process.wait()
+        self._end_group(process)  # workers a failed solve may have left behind
+        with self.lock:
+            self.status = "stopped" if self.status == "stopping" else "done" if code == 0 else "failed"
+            self.lock.notify_all()
+        try:
+            (folder / "status.txt").write_text(self.status)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _end_group(process, sig=signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def stop(self):
+        with self.lock:
+            if self.status != "running":
+                return
+            self.status = "stopping"
+            process = self.process
+        self._end_group(process, signal.SIGTERM)
+        threading.Timer(3.0, lambda: process.poll() is None and self._end_group(process)).start()
+
+    def state(self):
+        with self.lock:
+            return dict(run=self.run, status=self.status, lines=len(self.lines))
+
+
+solver = Solver()
+
+
+def run_summary(folder):
+    out = dict(run=folder.name, time=folder.stat().st_mtime, name=folder.name, value=None, bound=None, stage=None, pages=[])
+    try:
+        spec = json.loads((folder / "problem.json").read_text())
+        out["name"] = spec.get("name") or folder.name
+    except (OSError, ValueError):
+        return None
+    status = folder / "status.txt"
+    out["status"] = status.read_text() if status.is_file() else (
+        "running" if solver.run == folder.name and solver.status in ("running", "stopping") else "unfinished")
+    try:
+        stages = json.loads((folder / "result.json").read_text())["stages"]
+        key = list(stages)[-1]
+        out.update(stage=key, value=stages[key]["value"], bound=stages[key]["bound"])
+    except (OSError, ValueError, KeyError, IndexError):
+        pass
+    return out
+
+
+# --------------------------------------------------------------------------
+# HTTP.
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "NetworkStudio"
+
+    def log_message(self, *args):
+        pass
+
+    # Only this machine's own page may talk to the server: the Host check
+    # stops a hostile site pointing its name here, the Origin check stops it
+    # posting here from another tab.
+    def guard(self):
+        port = self.server.server_address[1]
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if self.headers.get("Host") not in allowed:
+            raise Refused("Not a local address", 403)
+        origin = self.headers.get("Origin")
+        if origin is not None and origin not in {f"http://{a}" for a in allowed}:
+            raise Refused("Not this page", 403)
+        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+            raise Refused("Not this page", 403)
+
+    def send(self, body, status=200, kind="application/json"):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def handle_request(self, routes, args):
+        try:
+            self.guard()
+            path = urlsplit(self.path).path
+            if path in routes:
+                routes[path](args())
+            elif self.command == "GET" and path.startswith("/studio/"):
+                self.page_file(path)
+            elif self.command == "GET" and path.startswith("/runs/"):
+                self.run_file(unquote(path))
+            else:
+                raise Refused("Not found", 404)
+        except Refused as error:
+            self.close_connection = True
+            self.send(dict(error=str(error)), error.status)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except (ValueError, ns.FormulaError) as error:
+            self.close_connection = True
+            self.send(dict(error=str(error)), 400)
+        except Exception as error:  # a bug, or a file that can't be read: say so
+            import traceback
+
+            traceback.print_exc()
+            self.close_connection = True
+            self.send(dict(error=f"{type(error).__name__}: {error}"), 500)
+
+    def do_GET(self):
+        query = lambda: {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}  # noqa: E731
+        self.handle_request({
+            "/": self.page, "/api/instances": self.instances, "/api/instance": self.instance,
+            "/api/template": self.template, "/api/problems": self.problems, "/api/problem": self.problem,
+            "/api/runs": self.runs, "/api/run": self.run_result, "/api/state": lambda q: self.send(solver.state()),
+            "/api/events": self.events,
+        }, query)
+
+    def do_POST(self):
+        def body():
+            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                raise Refused("Expected JSON", 415)
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 < length <= MAX_BODY:
+                raise Refused("Too large", 413)
+            return json.loads(self.rfile.read(length))
+        self.handle_request({
+            "/api/save": self.save, "/api/formula": self.formula, "/api/check": self.check,
+            "/api/solve": self.solve, "/api/stop": lambda b: (solver.stop(), self.send(solver.state())),
+        }, body)
+
+    # ----------------------------------------------------------------
+
+    def page(self, _):
+        self.send((HERE / "studio" / "index.html").read_bytes(), kind="text/html; charset=utf-8")
+
+    def page_file(self, path):
+        """A script or style sheet of the page."""
+        name = path.removeprefix("/studio/")
+        kind = {"js": "text/javascript", "css": "text/css"}.get(name.rsplit(".", 1)[-1])
+        if kind is None or not re.match(r"[a-z]+\.[a-z]+\Z", name) or not (HERE / "studio" / name).is_file():
+            raise Refused("Not found", 404)
+        self.send((HERE / "studio" / name).read_bytes(), kind=f"{kind}; charset=utf-8")
+
+    def instances(self, _):
+        self.send(dict(instances=ns.list_instances(), functions=ns.FUNCTIONS, data=str(ns.DATA)))
+
+    def instance(self, q):
+        self.send(ns.describe_pit(load_pit(q.get("name"))))
+
+    def template(self, q):
+        kind = q.get("kind", "plain")
+        if kind not in ns.TEMPLATES:
+            raise Refused("No such template")
+        self.send(ns.TEMPLATES[kind](load_pit(q.get("instance"))))
+
+    def problems(self, _):
+        files = sorted(PROBLEMS.glob("*.json"), key=lambda f: -f.stat().st_mtime) if PROBLEMS.is_dir() else []
+        self.send(dict(problems=[dict(name=f.stem, time=f.stat().st_mtime) for f in files]))
+
+    def problem(self, q):
+        path = PROBLEMS / f"{safe_name(q.get('name'))}.json"
+        if not path.is_file():
+            raise Refused("No such problem", 404)
+        spec = json.loads(path.read_text())
+        ns.check_shape(spec)
+        self.send(spec)
+
+    def save(self, b):
+        name, spec = safe_name(b.get("name")), b.get("problem")
+        ns.check_shape(spec)
+        path = PROBLEMS / f"{name}.json"
+        if path.exists() and not b.get("overwrite"):
+            raise Refused("exists", 409)
+        PROBLEMS.mkdir(exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(spec, indent=1, ensure_ascii=False) + "\n")
+        tmp.replace(path)
+        self.send(dict(name=name))
+
+    def formula(self, b):
+        spec = b.get("problem")
+        ns.check_shape(spec)
+        pit = load_pit(spec["pit"].get("instance"))
+        formulas = ns.Formulas(pit, spec["pit"].get("fields") or [])
+        try:
+            self.send(formulas.preview(b.get("formula")))
+        except ns.FormulaError as error:
+            self.send(dict(kind="error", message=str(error)))
+
+    def check(self, spec):
+        ns.check_shape(spec)
+        pit = load_pit(spec["pit"].get("instance"))
+        problem, issues, numbers = ns.compile_problem(spec, pit)
+        self.send(dict(issues=list(issues), numbers=numbers, size=ns.problem_size(problem)))
+
+    def solve(self, spec):
+        ns.check_shape(spec)
+        _, issues, _ = ns.compile_problem(spec, load_pit(spec["pit"].get("instance")))
+        if issues.errors:
+            raise Refused("Fix the errors first: " + issues.errors[0]["message"])
+        self.send(dict(run=solver.start(spec)))
+
+    def runs(self, _):
+        folders = sorted((f for f in RUNS.iterdir() if f.is_dir()), key=lambda f: f.name, reverse=True) if RUNS.is_dir() else []
+        self.send(dict(runs=[s for s in map(run_summary, folders[:60]) if s]))
+
+    def run_folder(self, name):
+        name = safe_name(name)
+        folder = RUNS / name
+        if not folder.is_dir():
+            raise Refused("No such run", 404)
+        return folder
+
+    def run_result(self, q):
+        folder = self.run_folder(q.get("run"))
+        out = dict(run=folder.name, problem=json.loads((folder / "problem.json").read_text()), result=None, log="")
+        if (folder / "result.json").is_file():
+            out["result"] = json.loads((folder / "result.json").read_text())
+        if (folder / "log.txt").is_file():
+            out["log"] = (folder / "log.txt").read_text(errors="replace")[-400_000:]
+        self.send(out)
+
+    def run_file(self, path):
+        parts = path.strip("/").split("/")
+        if len(parts) != 3 or parts[2] not in ("lp.html", "schedule.html", "builds.html", "log.txt", "result.json", "problem.json"):
+            raise Refused("Not found", 404)
+        file = self.run_folder(parts[1]) / parts[2]
+        if not file.is_file():
+            raise Refused("Not found", 404)
+        kind = {"html": "text/html", "txt": "text/plain", "json": "application/json"}[parts[2].rsplit(".", 1)[1]]
+        self.send(file.read_bytes(), kind=f"{kind}; charset=utf-8")
+
+    def events(self, q):
+        """The running (or last) solve's output as server-sent events."""
+        sent, run = int(q.get("from", 0)), q.get("run")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        while True:
+            with solver.lock:
+                if solver.run != run:
+                    lines, status = [], "gone"
+                else:
+                    if len(solver.lines) <= sent and solver.status in ("running", "stopping"):
+                        solver.lock.wait(10)
+                    lines, status = solver.lines[sent:], solver.status
+            sent += len(lines)
+            data = json.dumps(dict(lines=lines, status=status, next=sent))
+            self.wfile.write(f"data: {data}\n\n".encode())
+            self.wfile.flush()
+            if status not in ("running", "stopping"):
+                return
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--no-browser", action="store_true", help="don't open the page")
+    args = parser.parse_args()
+    server = Server(("127.0.0.1", args.port), Handler)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"Network studio: {url}  (Ctrl+C to quit)")
+    if not args.no_browser:
+        threading.Timer(0.3, webbrowser.open, (url,)).start()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        process = solver.process
+        if process is not None and process.poll() is None:
+            solver._end_group(process)
+
+
+if __name__ == "__main__":
+    main()
