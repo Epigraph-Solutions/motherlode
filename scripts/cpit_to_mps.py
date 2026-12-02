@@ -9,7 +9,7 @@ of period t (t = 0..T-1).
          lo <= sum_b q_br (x[b,t] - x[b,t-1]) <= hi     (R_r_t,  x[b,-1] = 0)
          x binary
 
-Usage: python3 cpit_to_mps.py data/minelib/zuck_medium zuck_medium [out.mps]
+Usage: python3 scripts/cpit_to_mps.py data/minelib/zuck_medium zuck_medium [out.mps]
 """
 
 import sys

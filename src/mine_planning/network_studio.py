@@ -1,16 +1,15 @@
 """A local web page for drawing, checking and solving problems for
 ``bz_network.py``.
 
-    python network_studio.py [--port 8765] [--no-browser]
+    mine-planning [--port 8765] [--no-browser] [--home FOLDER]
 
-Serves the page in ``studio/`` on this machine only. Problems are saved as
+Serves the page in ``pages/studio/`` on this machine only. Problems are saved as
 ``problems/<name>.json`` (see ``network_spec.py`` for what is in them) and
 each solve gets a folder in ``runs/``: the problem, the log, ``result.json``
 and the viewer pages. A solve is its own process (``network_solve.py``), so
 it can be stopped, and a crash in it doesn't take the page down.
 """
 
-import argparse
 import json
 import os
 import re
@@ -22,13 +21,12 @@ import time
 import webbrowser
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-import network_spec as ns
+from mine_planning import network_spec as ns
+from mine_planning import paths
 
-HERE = Path(__file__).resolve().parent
-PROBLEMS, RUNS = HERE / "problems", HERE / "runs"
+STUDIO = paths.PAGES / "studio"
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.,()+-]{0,79}\Z")
 MAX_BODY = 8 << 20
 load_lock = threading.Lock()
@@ -73,15 +71,16 @@ class Solver:
             slug = re.sub(r"[^A-Za-z0-9_-]+", "-", str(spec.get("name") or "problem")).strip("-")[:40] or "problem"
             stamp = run = time.strftime("%Y%m%d-%H%M%S") + "_" + slug
             k = 1
-            while (RUNS / run).exists():
+            while (paths.runs() / run).exists():
                 k += 1
                 run = f"{stamp}-{k}"
-            folder = RUNS / run
+            folder = paths.runs() / run
             folder.mkdir(parents=True)
             (folder / "problem.json").write_text(json.dumps(spec, indent=1))
             self.process = subprocess.Popen(
-                [sys.executable, "-u", str(HERE / "network_solve.py"), str(folder / "problem.json"), str(folder), "--events"],
-                cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                paths.module_command("network_solve", folder / "problem.json", folder, "--events"),
+                cwd=paths.home(), env={**os.environ, "MINE_PLANNING_HOME": str(paths.home()), "PYTHONUNBUFFERED": "1"},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 text=True, errors="replace", start_new_session=True)
             self.run, self.lines, self.status = run, [], "running"
             threading.Thread(target=self._follow, args=(self.process, folder), daemon=True).start()
@@ -237,18 +236,18 @@ class Handler(BaseHTTPRequestHandler):
     # ----------------------------------------------------------------
 
     def page(self, _):
-        self.send((HERE / "studio" / "index.html").read_bytes(), kind="text/html; charset=utf-8")
+        self.send((STUDIO / "index.html").read_bytes(), kind="text/html; charset=utf-8")
 
     def page_file(self, path):
         """A script or style sheet of the page."""
         name = path.removeprefix("/studio/")
         kind = {"js": "text/javascript", "css": "text/css"}.get(name.rsplit(".", 1)[-1])
-        if kind is None or not re.match(r"[a-z]+\.[a-z]+\Z", name) or not (HERE / "studio" / name).is_file():
+        if kind is None or not re.match(r"[a-z]+\.[a-z]+\Z", name) or not (STUDIO / name).is_file():
             raise Refused("Not found", 404)
-        self.send((HERE / "studio" / name).read_bytes(), kind=f"{kind}; charset=utf-8")
+        self.send((STUDIO / name).read_bytes(), kind=f"{kind}; charset=utf-8")
 
     def instances(self, _):
-        self.send(dict(instances=ns.list_instances(), functions=ns.FUNCTIONS, data=str(ns.DATA)))
+        self.send(dict(instances=ns.list_instances(), functions=ns.FUNCTIONS, data=str(paths.minelib_data())))
 
     def instance(self, q):
         self.send(ns.describe_pit(load_pit(q.get("name"))))
@@ -260,11 +259,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send(ns.TEMPLATES[kind](load_pit(q.get("instance"))))
 
     def problems(self, _):
-        files = sorted(PROBLEMS.glob("*.json"), key=lambda f: -f.stat().st_mtime) if PROBLEMS.is_dir() else []
+        files = sorted(paths.problems().glob("*.json"), key=lambda f: -f.stat().st_mtime) if paths.problems().is_dir() else []
         self.send(dict(problems=[dict(name=f.stem, time=f.stat().st_mtime) for f in files]))
 
     def problem(self, q):
-        path = PROBLEMS / f"{safe_name(q.get('name'))}.json"
+        path = paths.problems() / f"{safe_name(q.get('name'))}.json"
         if not path.is_file():
             raise Refused("No such problem", 404)
         spec = json.loads(path.read_text())
@@ -274,10 +273,10 @@ class Handler(BaseHTTPRequestHandler):
     def save(self, b):
         name, spec = safe_name(b.get("name")), b.get("problem")
         ns.check_shape(spec)
-        path = PROBLEMS / f"{name}.json"
+        path = paths.problems() / f"{name}.json"
         if path.exists() and not b.get("overwrite"):
             raise Refused("exists", 409)
-        PROBLEMS.mkdir(exist_ok=True)
+        paths.problems().mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(spec, indent=1, ensure_ascii=False) + "\n")
         tmp.replace(path)
@@ -307,12 +306,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send(dict(run=solver.start(spec)))
 
     def runs(self, _):
-        folders = sorted((f for f in RUNS.iterdir() if f.is_dir()), key=lambda f: f.name, reverse=True) if RUNS.is_dir() else []
+        folders = sorted((f for f in paths.runs().iterdir() if f.is_dir()), key=lambda f: f.name, reverse=True) if paths.runs().is_dir() else []
         self.send(dict(runs=[s for s in map(run_summary, folders[:60]) if s]))
 
     def run_folder(self, name):
         name = safe_name(name)
-        folder = RUNS / name
+        folder = paths.runs() / name
         if not folder.is_dir():
             raise Refused("No such run", 404)
         return folder
@@ -365,15 +364,14 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--no-browser", action="store_true", help="don't open the page")
-    args = parser.parse_args()
-    server = Server(("127.0.0.1", args.port), Handler)
+def serve(port=8765, browser=True):
+    """Serve the studio until Ctrl+C."""
+    paths.minelib_data().mkdir(parents=True, exist_ok=True)
+    server = Server(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     print(f"Network studio: {url}  (Ctrl+C to quit)")
-    if not args.no_browser:
+    print(f"Mines, problems and results are in {paths.home()}")
+    if browser:
         threading.Timer(0.3, webbrowser.open, (url,)).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
@@ -385,6 +383,3 @@ def main():
         if process is not None and process.poll() is None:
             solver._end_group(process)
 
-
-if __name__ == "__main__":
-    main()

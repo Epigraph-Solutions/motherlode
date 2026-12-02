@@ -70,9 +70,9 @@ import jaddle.jaddle_linear as jl
 from jaddle.jaddle_basic_types import SaddleState
 import json
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUT_DIR = os.path.join(HERE, "synthetic")  # plots and viewer pages
-os.makedirs(OUT_DIR, exist_ok=True)
+from mine_planning import paths
+
+OUT_DIR = paths.outputs("synthetic")  # plots and viewer pages
 
 
 # %% [markdown]
@@ -671,7 +671,7 @@ viewer_data = dict(
     processing_capacity=processing_capacity,
     lp_value=lower,
 )
-with open(os.path.join(HERE, "mine_viewer_template.html")) as f:
+with open(paths.PAGES / "mine_viewer_template.html") as f:
     page = f.read().replace(
         "/*__DATA__*/null", json.dumps(viewer_data, separators=(",", ":"))
     )

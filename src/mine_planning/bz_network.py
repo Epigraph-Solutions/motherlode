@@ -56,7 +56,7 @@ plant A with two options, one making concentrate B and a tailings stream C
 slower; B goes to port by conveyor (limited) or road train (dearer); and
 plant 2 is an optional investment.
 
-    python bz_network.py [name] [data directory] [--mill-scale 0.6]
+    python -m mine_planning.bz_network [name] [data directory] [--mill-scale 0.6]
                          [--invest CAPEX FIRST LAST] [--plant2 TONNES] [--crude]
                          [--restarts N] [--no-schedule] [--max-solves 12]
 """
@@ -70,8 +70,8 @@ import scipy.sparse as sp
 
 import jaddle.jaddle_linear as jl
 
-import bz
-import bz_stockpiles as bzs
+from mine_planning import bz, paths
+from mine_planning import bz_stockpiles as bzs
 
 
 @dataclass
@@ -1056,9 +1056,8 @@ if __name__ == "__main__":
     import jaddle.jaddle_optimisers as jo
     from scipy.optimize import linprog
 
-    import minelib
+    from mine_planning import minelib
 
-    here = os.path.dirname(os.path.abspath(__file__))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("name", nargs="?", default="newman1")
     parser.add_argument("data", nargs="?", default=None)
@@ -1093,7 +1092,7 @@ if __name__ == "__main__":
     parser.add_argument("--pricing-memory", type=float, default=0.5)
     args = parser.parse_args()
     pad_master = bz.set_master_buckets(args.master_buckets)
-    data = args.data or os.path.join(here, "data", "minelib", args.name)
+    data = args.data or str(paths.minelib_data() / args.name)
 
     jo.configure_jax("float32" if args.crude else "float64")
     master_tol = 1e-3 if args.crude else 1e-7
@@ -1208,11 +1207,10 @@ if __name__ == "__main__":
     print_network(lp, result["z"], result["u"])
 
     # Viewer pages, in the mine's folder.
-    import rounding_network
+    from mine_planning import rounding_network
 
     grade_label, grade = minelib.colour_values(args.name, instance.blocks, block_value)
-    out_dir = os.path.join(here, args.name)
-    os.makedirs(out_dir, exist_ok=True)
+    out_dir = paths.outputs(args.name)
     tag = (f"_mill{args.mill_scale:g}" if args.mill_scale != 1 else "") + (
         f"_invest{args.invest[0]:g}_{int(args.invest[1])}-{int(args.invest[2])}" if args.invest else ""
     ) + (f"_pile{args.stockpile / 1e3:g}kt" if args.stockpile is not None else "") + (

@@ -1,6 +1,6 @@
 """Benchmark BZ pricing solvers on a MineLib CPIT instance.
 
-    python bench_pricing.py zuck_large [--solvers ortools,gpu] [--timeout 600]
+    python scripts/bench_pricing.py zuck_large [--solvers ortools,gpu] [--timeout 600]
 
 Builds the instance's pit-reduced scheduling LP and nested-pit partition as
 ``minelib_bz.py`` does, solves the first BZ master for the capacity duals
@@ -22,14 +22,13 @@ from time import perf_counter
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+from mine_planning import paths
 
 SOLVERS = ("ortools", "gpu", "gpu-cold", "jaddle")
 
 
 def make_solver(name, n, arcs):
-    import bz
+    from mine_planning import bz
 
     if name in ("ortools", "gpu"):
         return bz.max_flow_closure(name, n, arcs)  # gpu: warm started
@@ -48,8 +47,8 @@ def build_problems(name, data_dir, out_path):
     import jaddle.jaddle_optimisers as jo
 
     jo.configure_jax("float64")
-    import bz
-    import minelib
+    from mine_planning import bz
+    from mine_planning import minelib
 
     start = perf_counter()
     inst = minelib.load(data_dir, name, "cpit")
@@ -125,7 +124,7 @@ def main():
         worker(args.worker, args.problems)
         return
 
-    data_dir = args.data or os.path.join(HERE, "..", "..", "data", "minelib", args.name)
+    data_dir = args.data or str(paths.minelib_data() / args.name)
     with tempfile.TemporaryDirectory() as tmp:
         problems = os.path.join(tmp, "pricing.npz")
         build_problems(args.name, data_dir, problems)

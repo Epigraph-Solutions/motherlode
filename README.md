@@ -1,0 +1,90 @@
+# Mine planning
+
+Plans open-pit mines: which blocks to dig, when, and where to send them. It can
+model stockpiles, a network of processing steps, plants you might build, and
+limits on ore grade. You draw the problem on a web page that runs on your own
+computer, press **Solve**, and look at the schedule.
+
+## Install
+
+You need **Linux** and **Python 3.11 or newer**. From this folder:
+
+```
+python3 -m venv .venv
+.venv/bin/pip install .
+```
+
+That runs everything on the processor. If you have an NVIDIA graphics card whose
+driver supports CUDA 13 (`nvidia-smi` shows the version), use this as the second
+line instead:
+
+```
+.venv/bin/pip install ".[cuda13]"
+```
+
+The GPU version downloads several GB. Its pit solver is compiled the first time
+you use it, which also needs `g++` (`sudo apt install g++` on Ubuntu).
+
+## Add a mine
+
+Mines are read in the [MineLib](https://minelib.org) format. Each one gets its
+own folder:
+
+```
+data/minelib/newman1/newman1.blocks
+data/minelib/newman1/newman1.prec
+data/minelib/newman1/newman1.pcpsp
+```
+
+To try one, download newman1 from <https://minelib.org/v1/newman1.xhtml> and
+unzip its files there.
+
+`data` goes in your *home folder*, along with `problems` (saved problems),
+`runs` (results) and `outputs` (the scripts' plots and pages). The home folder is:
+
+1. the one you give with `--home FOLDER`, or in `MINE_PLANNING_HOME`;
+2. otherwise the folder you're in, if it has `data/minelib`;
+3. otherwise `~/mine-planning`.
+
+## Use
+
+```
+.venv/bin/mine-planning                       # open the page in your browser
+.venv/bin/mine-planning solve problem.json    # solve a saved problem
+```
+
+`problems/Newman1 processing demo.json` is an example. It needs newman1.
+
+On a processor-only install, keep **Pit solver** set to OR-Tools.
+
+## What's in here
+
+| Folder | What it holds |
+|---|---|
+| `src/mine_planning` | the program |
+| `examples` | walk-throughs of the method, written as notebook-style scripts |
+| `scripts` | a solver benchmark, and a converter to MPS files |
+| `tests` | quick checks |
+| `problems` | example problems |
+
+In `src/mine_planning`:
+
+| File | What it does |
+|---|---|
+| `bz.py` | the Bienstock–Zuckerberg (BZ) method and the pit solvers |
+| `bz_stockpiles.py`, `bz_network.py` | add stockpiles, then the processing network |
+| `rounding*.py` | turn the LP's answer into a block-by-block schedule |
+| `minelib.py` | reads MineLib files |
+| `network_spec.py`, `network_solve.py` | problem files, and solving them |
+| `network_studio.py`, `pages/` | the web page |
+| `closure_gpu.cu` | the GPU pit solver |
+| `workers/` | jobs that run as separate programs |
+
+## Work on it
+
+```
+.venv/bin/pip install -e ".[dev,examples]"
+.venv/bin/pytest
+.venv/bin/python examples/minelib_bz.py newman1
+.venv/bin/python -m mine_planning.bz_network newman1 --help
+```

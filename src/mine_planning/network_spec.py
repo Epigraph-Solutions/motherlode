@@ -2,7 +2,7 @@
 destinations and the processing network after it, and its translation into
 the arrays and dataclasses ``build_network_lp`` takes.
 
-The page in ``studio/`` draws and edits these files, ``network_solve.py``
+The page in ``pages/studio/`` draws and edits these files, ``network_solve.py``
 solves them. A problem is a dict:
 
 - ``pit``: ``instance`` (a folder with ``<name>.blocks``, ``<name>.prec`` and
@@ -47,10 +47,8 @@ from pathlib import Path
 
 import numpy as np
 
-import minelib
+from mine_planning import minelib, paths
 
-HERE = Path(__file__).resolve().parent
-DATA = HERE / "data" / "minelib"
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
@@ -91,9 +89,10 @@ COLUMN_LABELS = {
 }
 
 
-def list_instances(data=DATA):
-    """The folders in ``data`` with a block and a precedence file, smallest
-    block file first."""
+def list_instances(data=None):
+    """The folders in ``data`` (default: the home folder's ``data/minelib``)
+    with a block and a precedence file, smallest block file first."""
+    data = data or paths.minelib_data()
     found = []
     for folder in sorted(Path(data).iterdir()) if Path(data).is_dir() else []:
         name = folder.name
@@ -103,8 +102,9 @@ def list_instances(data=DATA):
     return sorted(found, key=lambda x: x["bytes"])
 
 
-def load_pit(name, data=DATA):
+def load_pit(name, data=None):
     """Read an instance's blocks and model (not its precedences)."""
+    data = data or paths.minelib_data()
     if name not in {i["name"] for i in list_instances(data)}:
         raise ValueError(f"No pit called {name!r} in {data}")
     folder = Path(data) / name
@@ -553,7 +553,7 @@ class _Compiler:
     # ----------------------------------------------------------------
 
     def compile(self):
-        import bz_network as bzn
+        from mine_planning import bz_network as bzn
 
         issues, lists, T, n = self.issues, self.lists, self.T, self.formulas.n
         p = self.spec["pit"]

@@ -20,7 +20,7 @@
 # can be written with precedence constraints between per-destination layers
 # of cumulative variables (see `bz.build_schedule_lp`).
 #
-#     python minelib_bz.py [name] [data directory] [--problem cpit|pcpsp] [--crude]
+#     python examples/minelib_bz.py [name] [data directory] [--problem cpit|pcpsp] [--crude]
 #                          [--pricing periods|jaddle|ortools|gpu]
 #                          [--max-flow ortools|gpu] [--master-buckets 1]
 #
@@ -68,10 +68,9 @@ import numpy as np
 from scipy.optimize import linprog
 from time import perf_counter
 
-import bz
-import minelib
+from mine_planning import bz
+from mine_planning import minelib, paths
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 PROBLEM = "cpit"  # or "pcpsp"; the --problem option overrides this
 argv = [a for a in sys.argv[1:] if a != "--crude"]
 
@@ -92,9 +91,8 @@ PRICING_OPTION = take_option("--pricing", None)
 MAX_FLOW_OPTION = take_option("--max-flow", None)
 PAD_MASTER = bz.set_master_buckets(float(take_option("--master-buckets", "1")))
 NAME = argv[0] if len(argv) > 0 else "newman1"
-DATA = argv[1] if len(argv) > 1 else os.path.join(HERE, "data", "minelib", NAME)
-OUT_DIR = os.path.join(HERE, NAME)  # plots and viewer pages for this mine
-os.makedirs(OUT_DIR, exist_ok=True)
+DATA = argv[1] if len(argv) > 1 else str(paths.minelib_data() / NAME)
+OUT_DIR = paths.outputs(NAME)  # plots and viewer pages for this mine
 
 PRICING_TOLERANCE = dict(
     primal_feasibility_tolerance=1e-4,
@@ -502,7 +500,7 @@ viewer_data = dict(
         grade=grade_label,
     ),
 )
-with open(os.path.join(HERE, "mine_viewer_template.html")) as f:
+with open(paths.PAGES / "mine_viewer_template.html") as f:
     page = f.read().replace(
         "/*__DATA__*/null", json.dumps(viewer_data, separators=(",", ":"))
     )
@@ -525,7 +523,7 @@ print(f"Saved {out}")
 # optimum bounds every schedule, so the gap to it measures the schedule's
 # quality.
 if ROUND_TO_SCHEDULE:
-    import rounding
+    from mine_planning import rounding
 
     print("TopoSort schedules:")
     schedule = rounding.best_schedule(
@@ -617,7 +615,7 @@ if ROUND_TO_SCHEDULE:
             title=f"MineLib {model.name} {PROBLEM.upper()}: TopoSort schedule",
         ),
     )
-    with open(os.path.join(HERE, "mine_viewer_template.html")) as f:
+    with open(paths.PAGES / "mine_viewer_template.html") as f:
         page = f.read().replace(
             "/*__DATA__*/null", json.dumps(schedule_data, separators=(",", ":"))
         )

@@ -62,7 +62,7 @@ function newDialog() {
   const show = () => {
     err.textContent = "";
     dialog(h("h1", {}, "New problem"), lossNote(),
-      h("h2", {}, "Pit"), instances.length ? h("div", { class: "choice" }, instances.map((i) => h("button", { "aria-pressed": String(i.name === name), onclick: () => { name = i.name; show(); } }, h("b", {}, i.name), h("small", {}, `${short(i.bytes)}B block file`)))) : h("div", { class: "hint" }, "No pits found in data/minelib."),
+      h("h2", {}, "Pit"), instances.length ? h("div", { class: "choice" }, instances.map((i) => h("button", { "aria-pressed": String(i.name === name), onclick: () => { name = i.name; show(); } }, h("b", {}, i.name), h("small", {}, `${short(i.bytes)}B block file`)))) : h("div", { class: "hint" }, `No mines found. Put each one in its own folder in ${dataFolder}, then reload this page.`),
       h("h2", {}, "Start from"), h("div", { class: "choice" }, kinds.map(([k, t, d]) => h("button", { "aria-pressed": String(k === kind), onclick: () => { kind = k; show(); } }, h("b", {}, t), h("small", {}, d)))),
       err, foot(spec && cancel(), h("button", { class: "btn primary", disabled: !name, onclick: create }, "Create")));
   };
@@ -162,7 +162,7 @@ addEventListener("resize", debounce(() => spec && fit(), 150));
 // ---------------------------------------------------------------- start
 (async function start() {
   document.documentElement.dataset.theme = store.get("studio-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  try { ({ instances, functions } = await api("/api/instances")); } catch (e) { toast(e.message); return; }
+  try { ({ instances, functions, data: dataFolder } = await api("/api/instances")); } catch (e) { toast(e.message); return; }
   // Carry on with what was being edited, else the last saved problem, else a demo.
   let draft = null;
   try { draft = JSON.parse(store.get("studio-draft")); } catch { /* none */ }

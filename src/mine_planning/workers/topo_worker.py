@@ -1,6 +1,6 @@
 """Randomised TopoSort passes for ``rounding.best_schedule``.
 
-    python topo_worker.py job.pickle seed [seed ...] > best.pickle
+    python -m mine_planning.workers.topo_worker job.pickle seed [seed ...] > best.pickle
 
 The job (written once by ``best_schedule``, its large arrays in ``.npy`` files
 next to it) holds the variants to randomise and the shared arrays; the worker
@@ -9,15 +9,12 @@ maps the arrays read-only, runs one pass per seed and returns the best
 arrays.
 """
 
-import os
 import pickle
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numpy as np
 
-import numpy as np  # noqa: E402
-
-import rounding  # noqa: E402
+from mine_planning import rounding
 
 if __name__ == "__main__":
     job = rounding.load_job(sys.argv[1])

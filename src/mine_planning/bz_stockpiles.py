@@ -28,7 +28,7 @@ sits at whichever bound its reduced cost favours.
 Run it as a script for a demo on MineLib's newman1 PCPSP with a synthetic
 low-grade stockpile:
 
-    python bz_stockpiles.py [name] [data directory] [--capacity 0 2e6 inf] [--mill-scale 0.6] [--crude]
+    python -m mine_planning.bz_stockpiles [name] [data directory] [--capacity 0 2e6 inf] [--mill-scale 0.6] [--crude]
                              [--max-flow ortools|gpu] [--master-buckets 1]
                              [--no-pit-reduction] [--pricing-memory 0.5]
 
@@ -63,7 +63,7 @@ import scipy.sparse as sp
 
 import jaddle.jaddle_linear as jl
 
-import bz
+from mine_planning import bz, paths
 
 
 @dataclass
@@ -785,17 +785,12 @@ def viewer_data(
 def write_viewer(path, data):
     """Write the stockpile viewer page for ``viewer_data``'s output."""
     import json
-    import os
 
-    template = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        "mine_viewer_stockpile_template.html",
+    template = paths.PAGES / "mine_viewer_stockpile_template.html"
+    page = template.read_text(encoding="utf-8").replace(
+        "/*__DATA__*/null", json.dumps(data, separators=(",", ":"))
     )
-    with open(template) as f:
-        page = f.read().replace(
-            "/*__DATA__*/null", json.dumps(data, separators=(",", ":"))
-        )
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(page)
 
 
@@ -811,9 +806,8 @@ if __name__ == "__main__":
     import jaddle.jaddle_optimisers as jo
     from scipy.optimize import linprog
 
-    import minelib
+    from mine_planning import minelib
 
-    here = os.path.dirname(os.path.abspath(__file__))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("name", nargs="?", default="newman1")
     parser.add_argument("data", nargs="?", default=None)
@@ -895,7 +889,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     pad_master = bz.set_master_buckets(args.master_buckets)
-    data = args.data or os.path.join(here, "data", "minelib", args.name)
+    data = args.data or str(paths.minelib_data() / args.name)
 
     # The precision must be set before JAX computes anything.
     jo.configure_jax("float16" if args.crude else "float64")
@@ -1082,8 +1076,7 @@ if __name__ == "__main__":
             "" if args.blend_max is None else f"{args.blend_max:g}",
         )
     crude_tag = "_crude" if args.crude else ""  # don't overwrite accurate pages
-    out_dir = os.path.join(here, args.name)  # viewer pages for this mine
-    os.makedirs(out_dir, exist_ok=True)
+    out_dir = paths.outputs(args.name)  # viewer pages for this mine
 
     # First BZ for every capacity, keeping only each solution; the rounding
     # comes after, once the pricing solvers have freed their memory.
@@ -1200,7 +1193,7 @@ if __name__ == "__main__":
     gc.collect()
 
     if args.schedule:
-        import rounding_stockpiles
+        from mine_planning import rounding_stockpiles
 
     for i, run in enumerate(runs if args.schedule else []):
         capacity = run["capacity"]

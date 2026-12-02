@@ -45,6 +45,8 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import linprog
 
+from mine_planning import paths
+
 
 @dataclass
 class Schedule:
@@ -731,7 +733,7 @@ def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
     or ``None`` if no variant is feasible.
 
     The workers share the large arrays through files in a temporary folder
-    inside ``spill_dir`` (default: this module's folder; avoid a RAM-backed
+    inside ``spill_dir`` (default: the cache folder; avoid a RAM-backed
     one such as a tmpfs ``/tmp``). Their number is at most ``workers``
     (default: one per CPU) and as many as the available memory allows."""
     T, nB = X.shape
@@ -822,15 +824,12 @@ def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
         # is written once; its large arrays go to .npy files that every
         # worker maps read-only, so they are in memory once, not per worker.
         import subprocess
-        import sys
         import tempfile
         from concurrent.futures import ThreadPoolExecutor
 
         start = perf_counter()
         top = sorted(specs, key=lambda spec: -spec["value"])[:3]
-        here = os.path.dirname(os.path.abspath(__file__))
-        script = os.path.join(here, "topo_worker.py")
-        with tempfile.TemporaryDirectory(prefix="toposort-", dir=spill_dir or here) as tmp:
+        with tempfile.TemporaryDirectory(prefix="toposort-", dir=spill_dir or paths.cache()) as tmp:
             job = os.path.join(tmp, "job.pickle")
             with open(job, "wb") as f:
                 _SpillPickler(f, tmp).dump(dict(specs=top, shared=shared, cuts=cuts))
@@ -846,7 +845,7 @@ def best_schedule(X, sent, profit, uses, lower, upper, discount, block_arcs, z,
             seeds = np.array_split(np.arange(restarts), workers)
 
             def run(chunk):
-                out = subprocess.run([sys.executable, script, job, *map(str, chunk)], capture_output=True)
+                out = subprocess.run(paths.module_command("workers.topo_worker", job, *chunk), capture_output=True)
                 if out.returncode:
                     raise RuntimeError(f"topo_worker.py failed ({out.returncode}):\n{out.stderr.decode()}")
                 return pickle.loads(out.stdout)
@@ -1015,13 +1014,10 @@ def _block_values(period, split, profit, discount):
 def _solve_all(problems, time_limit, gap, workers):
     """Solve the window MIPs in parallel, one worker process each
     (``mip_worker.py``, HiGHS on one thread)."""
-    import os
     import pickle
     import subprocess
-    import sys
     from concurrent.futures import ThreadPoolExecutor
 
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mip_worker.py")
     keys = ("c", "A", "lo", "hi", "integrality", "start")
 
     def run(problem):
@@ -1029,7 +1025,7 @@ def _solve_all(problems, time_limit, gap, workers):
         data.update(time_limit=time_limit, gap=gap)
         try:
             out = subprocess.run(
-                [sys.executable, script], input=pickle.dumps(data), capture_output=True,
+                paths.module_command("workers.mip_worker"), input=pickle.dumps(data), capture_output=True,
                 timeout=time_limit + 120, check=True,
             )
             return pickle.loads(out.stdout)

@@ -27,7 +27,7 @@ async function api(path, body) {
   try {
     r = await fetch(path, body === undefined ? {} : post);
   } catch {
-    throw new Error("The studio's server isn't answering. Is network_studio.py still running?");
+    throw new Error("The studio's server isn't answering. Is mine-planning still running?");
   }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || r.statusText);
@@ -105,7 +105,7 @@ const KIND = { pit: "Pit", resources: "Resource", destinations: "Destination", m
 
 let spec = null;         // the problem (see network_spec.py)
 let pit = null;          // its block model: size and columns
-let instances = [], functions = [];
+let instances = [], functions = [], dataFolder = "";
 let savedName = null, savedJson = "";
 // What is selected: {kind, id}, a process' connection {kind: "link",
 // process, to: "input" | "outputs" | "sinks", id}, or null.

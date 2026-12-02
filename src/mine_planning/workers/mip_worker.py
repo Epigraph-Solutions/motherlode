@@ -1,6 +1,6 @@
 """Solve one MIP with HiGHS, for ``rounding.polish``.
 
-    python mip_worker.py < problem.pickle > result.pickle
+    python -m mine_planning.workers.mip_worker < problem.pickle > result.pickle
 
 The problem is a dict with ``c`` (minimised), ``A`` (a SciPy CSR matrix),
 row bounds ``lo``/``hi``, ``integrality`` (1 for integer columns), a feasible

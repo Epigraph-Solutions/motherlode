@@ -1,9 +1,9 @@
 """The Bienstock–Zuckerberg (BZ) algorithm for open-pit mine scheduling LPs,
 for any precedence graph and any per-period resource limits.
 
-This is the machinery of ``mine_planning_bz.py`` without the synthetic block
+This is the machinery of ``examples/mine_planning_bz.py`` without the synthetic block
 model, so it can run on real instances such as MineLib's (see
-``minelib_bz.py``). The scheduling LP uses the cumulative ("by") variables
+``examples/minelib_bz.py``). The scheduling LP uses the cumulative ("by") variables
 ``x[b, t] = 1`` if block ``b`` is dug by the end of period ``t``, stored at
 index ``t * num_blocks + b``. Both of BZ's LPs, the max-flow pricing problem
 and the master, are solved with Jaddle (pricing can also use an exact max
@@ -23,6 +23,8 @@ import scipy.sparse as sp
 import jaddle.jaddle_linear as jl
 import jaddle.jaddle_optimisers as jo
 from jaddle.jaddle_basic_types import SaddleState
+
+from mine_planning import paths
 
 
 @contextmanager
@@ -196,7 +198,7 @@ class ORToolsMaxClosure:
     solves from scratch.
 
     OR-Tools can't share a process with highspy (used by Jaddle's
-    crossover), so the graph lives in a worker process (``ortools_flow.py``);
+    crossover), so the graph lives in a worker process (``workers/ortools_flow.py``);
     each call sends it the new capacities and gets the cut back.
 
     OR-Tools needs integer capacities, so the weights are scaled to int64
@@ -207,10 +209,8 @@ class ORToolsMaxClosure:
     """
 
     def __init__(self, n, arcs):
-        import os
         import socket
         import subprocess
-        import sys
         from multiprocessing.connection import Connection
 
         arcs = np.asarray(arcs)
@@ -226,11 +226,9 @@ class ORToolsMaxClosure:
         # A plain subprocess rather than multiprocessing, whose spawned
         # children would re-run the calling script.
         ours, theirs = socket.socketpair()
-        script = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "ortools_flow.py"
-        )
         self._process = subprocess.Popen(
-            [sys.executable, script, str(theirs.fileno())], pass_fds=[theirs.fileno()]
+            paths.module_command("workers.ortools_flow", theirs.fileno()),
+            pass_fds=[theirs.fileno()],
         )
         theirs.close()
         self._conn = Connection(ours.detach())
@@ -296,23 +294,26 @@ def _find_nvcc():
         found = sorted(glob.glob(os.path.join(path, "nvidia", "cu*", "bin", "nvcc")))
         if found:
             return found[-1]
-    raise FileNotFoundError("no nvcc: set NVCC, or pip install nvidia-cuda-nvcc")
+    raise FileNotFoundError("The GPU solver needs nvcc to compile it: set NVCC, or pip install nvidia-cuda-nvcc")
 
 
 def _load_closure_gpu():
     """``closure_gpu.cu`` (next to this file), compiled on first use with
-    nvcc into ``closure_gpu.so`` (CUDA runtime linked statically) and loaded
-    with ctypes. Recompiled whenever the source is newer than the library."""
+    nvcc into the cache folder (CUDA runtime linked statically) and loaded
+    with ctypes. The library is named after its source's contents, so a
+    changed source is compiled again."""
     global _GPU_LIB
     if _GPU_LIB is not None:
         return _GPU_LIB
     import ctypes
+    import hashlib
     import subprocess
 
-    here = os.path.dirname(os.path.abspath(__file__))
-    source = os.path.join(here, "closure_gpu.cu")
-    library = os.path.join(here, "closure_gpu.so")
-    if not os.path.exists(library) or os.path.getmtime(library) < os.path.getmtime(source):
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "closure_gpu.cu")
+    with open(source, "rb") as f:
+        version = hashlib.sha256(f.read()).hexdigest()[:12]
+    library = str(paths.cache() / f"closure_gpu-{version}.so")
+    if not os.path.exists(library):
         nvcc = _find_nvcc()
         temporary = f"{library}.{os.getpid()}.tmp"
         subprocess.run(

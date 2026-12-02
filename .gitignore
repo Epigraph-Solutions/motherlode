@@ -1,12 +1,20 @@
-*.html
-*.css
+# Python
+__pycache__/
+*.egg-info/
+/build/
+/dist/
+/.venv/
+/.pytest_cache/
+
+# Mines, results and anything else that can be made again
+/data/
+/runs/
+/outputs/
+/slides/
+/xla_gpu_per_fusion_autotune_cache_dir/
+*.so
 *.png
 *.jpg
-*.c
-*.so
-/xla_gpu_per_fusion_autotune_cache_dir
-/__pycache__
-/data
-!mine_viewer*_template.html
-!studio/*
-/runs
+*.html
+*.css
+!/src/mine_planning/pages/**
