@@ -149,6 +149,53 @@ function openDrawer(open) {
   d.classList.toggle("closed", !open);
   if (was !== open) requestAnimationFrame(() => spec && fit());
 }
+// The height of the open drawer's contents: what was asked for, as far as it
+// leaves room for the drawing.
+(() => {
+  const USUAL = 272, LEAST = 90, DRAWING = 130, grip = $("#grip");
+  const asked = Number(store.get("studio-pane"));
+  let want = asked >= LEAST ? asked : USUAL, start = null;
+  const most = () => Math.max(LEAST, $("#mid").offsetHeight + $("#body").offsetHeight - DRAWING);
+  const height = () => Math.round(Math.max(LEAST, Math.min(most(), want)));
+  function apply() {
+    const now = height(), root = document.documentElement.style;
+    grip.setAttribute("aria-valuemin", LEAST);
+    grip.setAttribute("aria-valuemax", Math.round(most()));
+    grip.setAttribute("aria-valuenow", now);
+    if (root.getPropertyValue("--pane") === now + "px") return;
+    root.setProperty("--pane", now + "px");
+    if (spec && !$("#drawer").classList.contains("closed")) fit();
+  }
+  function ask(v, keep = true) {
+    want = v;
+    want = height();
+    apply();
+    if (keep) store.set("studio-pane", want);
+  }
+  grip.onpointerdown = (e) => {
+    if (e.button) return;
+    grip.setPointerCapture(e.pointerId);
+    start = { y: e.clientY, height: height() };
+    grip.classList.add("on");
+  };
+  grip.onpointermove = (e) => { if (start) ask(start.height + start.y - e.clientY, false); };
+  grip.onlostpointercapture = () => {
+    if (start && height() !== start.height) store.set("studio-pane", want);
+    start = null;
+    grip.classList.remove("on");
+  };
+  grip.ondblclick = () => ask(USUAL);
+  grip.onkeydown = (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const v = { ArrowUp: height() + 20, ArrowDown: height() - 20, Home: LEAST, End: most() }[e.key];
+    if (v !== undefined) { e.preventDefault(); ask(v); }
+  };
+  // The room changes with the window and with the rows above the contents.
+  const watch = new ResizeObserver(apply);
+  for (const id of ["#bar", "#timeline"]) watch.observe($(id));
+  addEventListener("resize", apply);
+  apply();
+})();
 function refreshResults() {
   draw();
   // Not while something is being typed on the right.
