@@ -220,14 +220,30 @@ $("#bTheme").onclick = () => {
   document.documentElement.dataset.theme = next;
   store.set("studio-theme", next);
 };
-$("#status").onclick = () => select(null);
+$("#status").onclick = () => { select(null); if (hidden("right")) showPanels({ right: true }); };
 $("#bTidy").onclick = () => { mutate(() => tidy(spec)); fit(); };
 $("#bFit").onclick = fit;
-$("#bWide").onclick = () => {
-  const on = document.body.classList.toggle("wide");
-  $("#bWide").setAttribute("aria-pressed", String(on));
-  fit();
-};
+// The side panels: each has a flap beside it, and Full width hides both.
+const hidden = (side) => document.body.classList.contains("no" + side);
+function showPanels(change) {
+  for (const [side, show] of Object.entries(change)) {
+    document.body.classList.toggle("no" + side, !show);
+    store.set("studio-" + side, show ? "" : "hidden");
+  }
+  for (const [side, b, open, shut] of [["left", $("#bLeft"), "‹", "›"], ["right", $("#bRight"), "›", "‹"]]) {
+    const text = `${hidden(side) ? "Show" : "Hide"} the ${side} panel`;
+    b.textContent = hidden(side) ? shut : open;
+    b.title = text;
+    b.setAttribute("aria-label", text);
+    b.setAttribute("aria-expanded", String(!hidden(side)));
+  }
+  $("#bWide").setAttribute("aria-pressed", String(hidden("left") && hidden("right")));
+  if (spec) fit();
+}
+$("#bLeft").onclick = () => showPanels({ left: hidden("left") });
+$("#bRight").onclick = () => showPanels({ right: hidden("right") });
+$("#bWide").onclick = () => { const show = hidden("left") && hidden("right"); showPanels({ left: show, right: show }); };
+showPanels({ left: store.get("studio-left") !== "hidden", right: store.get("studio-right") !== "hidden" });
 const zoomMiddle = (f) => { const b = svg.getBoundingClientRect(); zoom(f, b.width / 2, b.height / 2); };
 $("#bIn").onclick = () => zoomMiddle(1.2);
 $("#bOut").onclick = () => zoomMiddle(1 / 1.2);

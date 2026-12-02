@@ -5,7 +5,7 @@
 function icon(kind) {
   const style = (c, dash) => `fill:var(--${c}-fill);stroke:var(--${c}-line);stroke-width:1.6${dash ? ";stroke-dasharray:4 3" : ""}`;
   const rect = (c, dash, x = 4, w = 36, rx = 3) => s("rect", { x, y: 4, width: w, height: 18, rx, style: style(c, dash) });
-  const shape = { d: () => rect("dest"), m: () => rect("mat", false, 8, 28, 9), h: () => s("path", { d: "M22 3L37 23H7Z", style: style("mat") }), p: () => rect("proc"), s: () => rect("sink", false, 10, 24), o: () => rect("opt", true) }[kind]();
+  const shape = { d: () => rect("dest"), m: () => rect("mat", false, 8, 28, 9), h: () => s("path", { d: "M22 3L37 23H7Z", style: style("mat") }), p: () => rect("proc"), w: () => rect("work"), s: () => rect("sink", false, 10, 24), o: () => rect("opt", true) }[kind]();
   return s("svg", { viewBox: "0 0 44 26", "aria-hidden": "true" }, shape);
 }
 // Kept as one element, so the logos don't flicker when the panel is redrawn.
@@ -38,7 +38,7 @@ function renderLeft() {
       add("Material", "m", "Something made after the pit and used in the same period", (x, y) => ({ kind: "materials", id: addMaterial(x, y, false).id })),
       add("Stockpile", "h", "A material that can be kept from one period to the next", (x, y) => ({ kind: "materials", id: addMaterial(x, y, true).id })),
       add("Transportation", "p", "Moves a material, or sends it to a sink", (x, y) => ({ kind: "processes", id: addProcess(x, y).id })),
-      add("Processing", "p", "One way of treating a material: it changes the tonnes and what they hold", (x, y) => ({ kind: "processes", id: addProcess(x, y, "Processing", null, "processing").id })),
+      add("Processing", "w", "One way of treating a material: it changes the tonnes and what they hold", (x, y) => ({ kind: "processes", id: addProcess(x, y, "Processing", null, "processing").id })),
       add("Sink", "s", "Where material leaves: a customer, a port or a dump", (x, y) => ({ kind: "sinks", id: addSink(x, y).id })),
       add("Optional plant", "o", "A transportation step that has to be paid for and built first", (x, y) => {
         const r = addResource("New plant", 0), p = addProcess(x, y, r.name);

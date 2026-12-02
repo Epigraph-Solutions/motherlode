@@ -5,6 +5,7 @@
   --pit-fill:#edf1f4; --pit-line:#5b6b85;
   --dest-fill:#e7ebf5; --dest-line:#16233f;
   --proc-fill:#e2eef3; --proc-line:#2d6a7f;
+  --work-fill:#fdead6; --work-line:#d0690a; --work-text:#a04e05;
   --mat-fill:#dff4ea; --mat-line:#1f9a78;
   --opt-fill:#e8f8f0; --opt-line:#24a87c; --opt-text:#127a58;
   --sink-fill:#ffffff; --sink-line:#16233f;
@@ -18,7 +19,7 @@
   --bg:#0d141e; --canvas:#111a26; --panel:#151f2d; --raised:#1a2636; --line:#2c3a4e; --grid:#223044;
   --text:#e8eef6; --muted:#a0adc1; --faint:#8291aa;
   --pit-fill:#1b2736; --pit-line:#8b9bb5; --dest-fill:#1d2a45; --dest-line:#a9bbe4;
-  --proc-fill:#14303b; --proc-line:#64b4cb; --mat-fill:#11352b; --mat-line:#3cc79d;
+  --proc-fill:#14303b; --proc-line:#64b4cb; --work-fill:#3b2510; --work-line:#f2a04e; --work-text:#f2a04e; --mat-fill:#11352b; --mat-line:#3cc79d;
   --opt-fill:#10302a; --opt-line:#4fd6ab; --opt-text:#6fe0bb; --sink-fill:#1a2636; --sink-line:#c9d4e6;
   --accent:#3bb3bd; --accent-ink:#06181a; --accent-wash:#12323a;
   --good:#3ecb74; --bad:#ff7b78; --bad-wash:#3a1c20; --warn:#f0bf55; --warn-wash:#33290f; --warn-mark:#e8b23a;
@@ -26,8 +27,8 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
-body { background: var(--bg); color: var(--text); font: 14px/1.45 Outfit, system-ui, sans-serif; display: grid;
-  grid-template: auto minmax(0, 1fr) auto / 232px minmax(0, 1fr) 356px;
+body { --left: 232px; --right: 356px; background: var(--bg); color: var(--text); font: 14px/1.45 Outfit, system-ui, sans-serif; display: grid;
+  grid-template: auto minmax(0, 1fr) auto / var(--left) minmax(0, 1fr) var(--right);
   grid-template-areas: "top top top" "left mid right" "left drawer right"; }
 .mono, textarea.f, input.f { font-family: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace; }
 button, select, input, textarea { font: inherit; color: inherit; }
@@ -84,8 +85,13 @@ h2:first-child { margin-top: 0; }
 #svg.panning { cursor: grabbing; }
 #tools { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 4px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
 #tools .btn { border-color: transparent; padding: 4px 9px; }
-body.wide { grid-template-columns: 0 minmax(0, 1fr) 0; }
-body.wide aside { display: none; }
+body.noleft { --left: 0px; }
+body.noright { --right: 0px; }
+body.noleft #left, body.noright #right { display: none; }
+.flap { position: absolute; top: 50%; margin-top: -28px; width: 20px; height: 56px; padding: 0; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 17px; line-height: 1; z-index: 2; }
+.flap:hover { border-color: var(--accent); background: var(--accent-wash); color: var(--text); }
+#bLeft { left: 0; border-left: 0; border-radius: 0 9px 9px 0; }
+#bRight { right: 0; border-right: 0; border-radius: 9px 0 0 9px; }
 body.results #hint { display: none; }
 #hint { position: absolute; left: 14px; bottom: 14px; color: var(--faint); font-size: 12.5px; pointer-events: none; max-width: calc(100% - 270px); }
 svg text { font-family: Outfit, system-ui, sans-serif; fill: var(--text); }
@@ -105,6 +111,7 @@ svg .t { font-weight: 600; font-size: 17px; }
 .processes .shape { fill: var(--proc-fill); stroke: var(--proc-line); }
 .node.opt .shape { fill: var(--opt-fill); stroke: var(--opt-line); stroke-dasharray: 7 5; }
 .node.opt.built .shape { stroke-dasharray: none; }
+.processes.processing .shape { fill: var(--work-fill); stroke: var(--work-line); }
 .materials .shape { fill: var(--mat-fill); stroke: var(--mat-line); stroke-linejoin: round; }
 .sinks .shape { fill: var(--sink-fill); stroke: var(--sink-line); }
 .level { fill: var(--mat-line); opacity: .35; pointer-events: none; }
@@ -282,7 +289,7 @@ dialog .list { margin-top: 10px; }
 #toast { position: fixed; left: 50%; top: 62px; transform: translateX(-50%); z-index: 95; background: var(--text); color: var(--bg); border-radius: 9px; padding: 8px 15px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 70vw; }
 #toast.on { opacity: 1; }
 @media (max-width: 1150px) {
-  body { grid-template-columns: 196px minmax(0, 1fr) 300px; }
+  body { --left: 196px; --right: 300px; }
   .sumgrid { grid-template-columns: 1fr; }
   #dirty { display: none; }
 }

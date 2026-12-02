@@ -221,6 +221,8 @@ function builtShare(capital) {  // of these investments, by the period shown
 
 // ---------------------------------------------------------------- drawing
 const COLOUR = { dig: "pit-line", yield: "dest-line", feed: "mat-line", make: "proc-line", sell: "proc-line" };
+// Arrows out of processing are orange, like its blocks.
+const colourOf = (e, part = "line") => (e.a.item.role === "processing" ? "work-" + part : e.opt ? "opt-" + part : COLOUR[e.type]);
 // A formula, shortened: where(test, a, 0) shows as a.
 const pretty = (f) => String(f ?? "").trim().replace(/^where\(.+?,\s*([^()]+),\s*0\)$/, "$1").replace(/\s*\*\s*/g, "·").replace(/-/g, "−");
 const label = (x, y, str, cls, anchor) => s("text", { x, y, class: cls, "text-anchor": anchor }, String(str));
@@ -255,12 +257,12 @@ function draw() {
     list.filter((e) => e.first).map((e) => s("circle", { cx: e.dot.x, cy: e.dot.y, r: 6, fill: "var(--dest-line)", "pointer-events": "none", opacity: lit ? 0.28 : null })),
     allNodes().map((n) => drawNode(n, lit)),
     list.map((e) => edgeLabel(e, lit, placed)));
-  svg.replaceChildren(s("defs", {}, ["pit-line", "dest-line", "mat-line", "proc-line", "opt-line"].map(marker)), world);
+  svg.replaceChildren(s("defs", {}, ["pit-line", "dest-line", "mat-line", "proc-line", "work-line", "opt-line"].map(marker)), world);
   setView();
   if (focused) svg.querySelector(`.node[data-kind="${focused.kind}"][data-id="${CSS.escape(focused.id)}"]`)?.focus({ preventScroll: true });
 }
 function drawEdge(e, top, lit) {
-  const colour = e.opt ? "opt-line" : COLOUR[e.type], flow = e.now != null, none = flow && Math.abs(e.now) < 1e-3;
+  const colour = colourOf(e), flow = e.now != null, none = flow && Math.abs(e.now) < 1e-3;
   const w = !flow ? 2 : none ? 1.3 : 1.4 + 9 * Math.min(1, Math.max(0, e.now / top));
   const cls = ["edge", e.type !== "dig" && same(sel, e.pick) && "sel", e.opt && builtShare(e.opt) < 0.999 && "dash", none && "none", lit && "dim"].filter(Boolean).join(" ");
   const g = s("g", { class: cls, style: `--c:var(--${colour})`, onclick: () => select(e.pick) }, titled(`${e.a.item.name || "Pit"} → ${e.b.item.name}`));
@@ -286,7 +288,7 @@ function edgeLabel(e, lit, placed) {
   const spots = [0, -0.1, 0.1, -0.2, 0.2, -0.3, 0.3].map((d) => along(e.curve, mid + d));
   const [x, y] = spots.find(clear) || spots[0];
   placed.push({ x, y, w });
-  return s("g", { class: "lab" + (e.now != null ? " num" : "") + (lit ? " dim" : ""), style: `--c:var(--${e.opt ? "opt-text" : COLOUR[e.type]})` },
+  return s("g", { class: "lab" + (e.now != null ? " num" : "") + (lit ? " dim" : ""), style: `--c:var(--${colourOf(e, "text")})` },
     s("rect", { x: x - w / 2, y: y - 10, width: w, height: 20, rx: 4 }), label(x, y + 4.5, str, "", "middle"));
 }
 function drawBox(b) {
@@ -332,7 +334,7 @@ function buildText(capital) {
 function drawNode(n, lit) {
   const { kind, id, item, x, y, w, h: tall } = n, r = shown(), cx = midX(n);
   const capital = capitalOf(kind, item || spec.pit), opt = capital.length > 0;
-  const cls = ["node", kind, sel?.kind === kind && (kind === "pit" || sel.id === id) && "sel", opt && "opt", opt && builtShare(capital) > 0.999 && "built", lit && !lit.has(kind + "/" + id) && "dim"];
+  const cls = ["node", kind, item?.role === "processing" && "processing", sel?.kind === kind && (kind === "pit" || sel.id === id) && "sel", opt && "opt", opt && builtShare(capital) > 0.999 && "built", lit && !lit.has(kind + "/" + id) && "dim"];
   const g = s("g", {
     class: cls.filter(Boolean).join(" "), tabindex: 0, role: "button", "aria-label": `${kindName(kind, item)} ${item.name || ""}`, "data-kind": kind, "data-id": id ?? "pit",
     onpointerdown: (e) => startDrag(e, [n], kind === "pit" ? { kind } : { kind, id }),
@@ -415,12 +417,12 @@ function zoom(f, cx, cy) {
 }
 function fit() {
   const box = svg.getBoundingClientRect(), ns = allNodes();
-  const b = { width: box.width, height: box.height - 30 };  // above the buttons
+  const side = 24, b = { width: box.width - 2 * side, height: box.height - 30 };  // clear of the buttons
   if (b.width <= 0 || b.height <= 0) return;
   const x0 = Math.min(...ns.map((n) => n.x), 20) - 30, x1 = Math.max(...ns.map((n) => n.x + n.w), 1000) + 60;
   const y0 = Math.min(-30, ...ns.map((n) => n.y - 40)), y1 = Math.max(...ns.map((n) => n.y + n.h + (n.kind === "pit" ? 110 : n.heap ? 85 : 50)));
   view.k = Math.max(0.15, Math.min(1.25, b.width / (x1 - x0), b.height / (y1 - y0)));
-  view.x = (b.width - (x1 - x0) * view.k) / 2 - x0 * view.k;
+  view.x = side + (b.width - (x1 - x0) * view.k) / 2 - x0 * view.k;
   view.y = Math.max(0, (b.height - (y1 - y0) * view.k) / 2) - y0 * view.k;
   setView();
 }
