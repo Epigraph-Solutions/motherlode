@@ -1123,28 +1123,31 @@ def jax_device(device):
         jax.config.update("jax_default_device", before)
 
 
-def solve_lp(lp, crossover=False, device=None, **options):
+def solve_lp(lp, crossover=False, device=None, info=None, **options):
     """Solve ``lp`` (a ``jl.LP`` with no equality rows) and return its
     ``SaddleState`` as NumPy arrays. Jaddle and HiGHS race on ``scale_lp(lp)``
     (``jl.solve_concurrent``) and the first converged solution is used.
     ``options`` go to Jaddle, but ``max_seconds`` bounds both. Raises
     ``RuntimeError`` if neither converges. ``device``: where Jaddle runs, as
-    ``master_device`` gives it (HiGHS always runs on the processor).
+    ``master_device`` gives it (HiGHS always runs on the processor). ``info``:
+    a dict to be given the ``"winner"`` of the race, "jaddle" or "highs".
 
     Both presolve, so Jaddle can't be warm-started and doesn't see the LP's
     own shape. HiGHS always ends at a vertex (without its crossover, its
     interior point method may stop short of converging). ``crossover``: take
     Jaddle's solution to a vertex too, for an exact solution and duals."""
     with jax_device(device):
-        return _solve_lp(lp, crossover, options)
+        return _solve_lp(lp, crossover, info, options)
 
 
-def _solve_lp(lp, crossover, options):
+def _solve_lp(lp, crossover, info, options):
     scaled, cols, rows = scale_lp(lp)
     result = jl.solve_concurrent(scaled, run_crossover=True, **options)
     if not result["converged"]:
         legs = ", ".join(f"{name}: {leg['stop_reason']}" for name, leg in result["legs"].items())
         raise RuntimeError(f"No solver converged on an LP with {len(cols):,} columns and {len(rows):,} rows ({legs})")
+    if info is not None:
+        info["winner"] = result["winner"]
     solution = result["solution"]
     # Float64 even when Jaddle works in less.
     primal = np.asarray(result["highs_solution"]["col_value"], dtype=np.float64)
@@ -1253,6 +1256,11 @@ def refine(part, y):
     return relabel(part.astype(np.int32, copy=False) * 2 + y)
 
 
+def highs_mark(race):
+    """The log's mark for a solve HiGHS won, from ``solve_lp``'s ``info``."""
+    return "*" if race["winner"] == "highs" else ""
+
+
 def run_bz(
     lp,
     part,
@@ -1279,17 +1287,20 @@ def run_bz(
     partition. Exact pricing iterations are marked with ``*`` after the
     pricing time. ``exact_pricing=False`` never calls ``exact``: BZ then
     stops when the gap from the approximate bounds is small enough, or when
-    the approximate ``y`` adds nothing to the partition."""
+    the approximate ``y`` adds nothing to the partition. Master solves that
+    HiGHS won (see ``solve_lp``) are marked with ``*`` after the master
+    time."""
     exact = getattr(pricing, "exact", None) if exact_pricing else None
     log(
         f"{'iter':>4} {'lower':>15} {'upper':>15} {'gap':>9} {'groups':>7} {'pricing':>8} {'master':>8}"
     )
     start = perf_counter()
-    x, mu, num_groups = solve_master(lp, part, crossover=crossover, **master_tolerance)
+    race = {}
+    x, mu, num_groups = solve_master(lp, part, crossover=crossover, info=race, **master_tolerance)
     lower, upper = lp.cost @ x, np.inf
     history = [dict(lower=lower, upper=np.nan, groups=num_groups)]
     log(
-        f"{0:4d} {lower:15,.1f} {'':>15} {'':>9} {num_groups:7d} {'':>8} {perf_counter() - start:7.2f}s"
+        f"{0:4d} {lower:15,.1f} {'':>15} {'':>9} {num_groups:7d} {'':>8} {perf_counter() - start:7.2f}s{highs_mark(race)}"
     )
     for iteration in range(1, max_iterations + 1):
         start = perf_counter()
@@ -1321,7 +1332,7 @@ def run_bz(
             break
         part = new_part
         start = perf_counter()
-        x_new, mu, num_groups = solve_master(lp, part, crossover=crossover, **master_tolerance)
+        x_new, mu, num_groups = solve_master(lp, part, crossover=crossover, info=race, **master_tolerance)
         master_time = perf_counter() - start
         if lp.cost @ x_new > lower:
             x, lower = x_new, lp.cost @ x_new
@@ -1329,7 +1340,7 @@ def run_bz(
         history.append(dict(lower=lower, upper=upper, groups=num_groups))
         log(
             f"{iteration:4d} {lower:15,.1f} {upper:15,.1f} {gap:9.2e} {num_groups:7d} "
-            f"{pricing_time:7.2f}s{marker}{master_time:7.2f}s"
+            f"{pricing_time:7.2f}s{marker}{master_time:7.2f}s{highs_mark(race)}"
         )
         if gap < gap_tolerance:
             break

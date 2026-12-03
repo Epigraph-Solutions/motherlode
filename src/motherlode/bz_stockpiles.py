@@ -475,12 +475,13 @@ def run_bz(
         f"{'iter':>4} {'lower':>15} {'upper':>15} {'gap':>9} {'groups':>7} {'pricing':>8} {'master':>8}"
     )
     start = perf_counter()
-    z, u, mu, num_groups = solve_master(lp, part, crossover=crossover, **master_tolerance)
+    race = {}
+    z, u, mu, num_groups = solve_master(lp, part, crossover=crossover, info=race, **master_tolerance)
     lower, upper = lp.objective(z, u), np.inf
     history = [dict(lower=lower, upper=np.nan, groups=num_groups)]
     priced = []
     log(
-        f"{0:4d} {lower:15,.1f} {'':>15} {'':>9} {num_groups:7d} {'':>8} {perf_counter() - start:7.2f}s"
+        f"{0:4d} {lower:15,.1f} {'':>15} {'':>9} {num_groups:7d} {'':>8} {perf_counter() - start:7.2f}s{bz.highs_mark(race)}"
     )
     for iteration in range(1, max_iterations + 1):
         start = perf_counter()
@@ -514,7 +515,7 @@ def run_bz(
             break
         part = new_part
         start = perf_counter()
-        z_new, u_new, mu, num_groups = solve_master(lp, part, crossover=crossover, **master_tolerance)
+        z_new, u_new, mu, num_groups = solve_master(lp, part, crossover=crossover, info=race, **master_tolerance)
         master_time = perf_counter() - start
         if lp.objective(z_new, u_new) > lower:
             z, u, lower = z_new, u_new, lp.objective(z_new, u_new)
@@ -522,7 +523,7 @@ def run_bz(
         history.append(dict(lower=lower, upper=upper, groups=num_groups))
         log(
             f"{iteration:4d} {lower:15,.1f} {upper:15,.1f} {gap:9.2e} {num_groups:7d} "
-            f"{pricing_time:7.2f}s{marker}{master_time:7.2f}s"
+            f"{pricing_time:7.2f}s{marker}{master_time:7.2f}s{bz.highs_mark(race)}"
         )
         if gap < gap_tolerance:
             break
