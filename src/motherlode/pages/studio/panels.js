@@ -316,7 +316,7 @@ function problemPanel() {
     section("Size", h("div", { class: "hint flat", id: "size" }, sizeText())),
     section("How to solve it",
       selectField("Precision", [["accurate", "Accurate (gap 0.001%)"], ["crude", "Quick (gap 0.1%)"]], () => v.precision, (x) => { v.precision = x; }, "Quick suits big pits, but may break limits a little.", false),
-      selectField("Pit solver", [["auto", "Automatic"], ["ortools", "OR-Tools (processor)"], ["gpu", "Push-relabel (graphics card)"]], () => v.max_flow, (x) => { v.max_flow = x; }, "Automatic uses the graphics card if it can, else OR-Tools.", false),
+      selectField("Pit solver", [["auto", "Automatic"], ["ortools", "Processor"], ["gpu", "Graphics card"]], () => v.max_flow, (x) => { v.max_flow = x; }, "Automatic uses the graphics card if it can, else the processor.", false),
       selectField("Master solver", [["auto", "Automatic"], ["cpu", "Processor"], ["gpu", "Graphics card"]], () => v.master, (x) => { v.master = x; }, "Where Jaddle solves the master problem. HiGHS races it on the processor either way, and the first to finish is used. Automatic uses the graphics card if it can.", false),
       checkField("Leave out blocks that can never pay", () => v.pit_limit, (x) => { v.pit_limit = x; }, "Finds the ultimate pit first and plans only with its blocks. The best plan is worth the same, and the problem can be much smaller."),
       checkField("Make a block schedule", () => v.schedule, (x) => { v.schedule = x; }, "Gives each block one period. The LP alone may split blocks across periods."),
