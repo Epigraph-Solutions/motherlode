@@ -49,7 +49,8 @@ button { cursor: pointer; }
 /* Top bar */
 header { grid-area: top; display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; }
 header .brand { font-weight: 700; letter-spacing: -.01em; font-size: 16px; display: flex; gap: 8px; align-items: center; margin-right: 6px; white-space: nowrap; }
-header .brand svg { width: 26px; height: 26px; }
+header .brand img { width: 34px; height: auto; }
+:root[data-theme="dark"] header .brand img { background: #fff; border-radius: 6px; padding: 3px; width: 38px; }  /* as for the credit logos */
 #name { border: 1px solid transparent; border-radius: 8px; background: none; padding: 5px 9px; font-weight: 600; min-width: 80px; flex: 0 1 260px; width: auto; }
 #name:hover { border-color: var(--line); }
 #dirty { color: var(--faint); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

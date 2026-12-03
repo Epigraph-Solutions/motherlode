@@ -11,7 +11,7 @@ function icon(kind) {
 // Kept as one element, so the logos don't flicker when the panel is redrawn.
 const credit = h("footer", { class: "credit" },
   h("a", { href: "https://github.com/BrendanVR/Jaddle", target: "_blank", rel: "noopener", title: "Powered by Jaddle" }, h("img", { src: "/studio/jaddle.png", alt: "" }), h("span", {}, h("small", {}, "Powered by"), "Jaddle")),
-  h("div", { title: "Epigraph Solutions" }, h("img", { src: "/studio/epigraph.png", alt: "" }), h("span", {}, "Epigraph", h("br"), "Solutions")));
+  h("a", { href: "https://www.epigraph-solutions.com", target: "_blank", rel: "noopener", title: "Epigraph Solutions" }, h("img", { src: "/studio/epigraph.png", alt: "" }), h("span", {}, "Epigraph", h("br"), "Solutions")));
 function renderLeft() {
   const add = (name, ic, title, f) => h("button", { title, onclick: () => {
     const [x, y] = viewCenter();
