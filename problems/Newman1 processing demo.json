@@ -298,6 +298,6 @@
   "schedule": true,
   "restarts": 0,
   "max_solves": 12,
-  "highs": "auto"
+  "highs": "never"
  }
 }

@@ -321,7 +321,7 @@ function problemPanel() {
       checkField("Leave out blocks that can never pay", () => v.pit_limit, (x) => { v.pit_limit = x; }, "Finds the ultimate pit first and plans only with its blocks. The best plan is worth the same, and the problem can be much smaller."),
       checkField("Make a block schedule", () => v.schedule, (x) => { v.schedule = x; }, "Gives each block one period. The LP alone may split blocks across periods."),
       h("div", { class: "two" }, intField("Extra random tries", () => v.restarts, (x) => { v.restarts = x; }, "restarts", 0, 10000), intField("Most build plans to solve", () => v.max_solves, (x) => { v.max_solves = x; }, "max_solves", 1, 10000)),
-      selectField("Compare with HiGHS", [["auto", "On small problems"], ["always", "Always"], ["never", "Never"]], () => v.highs, (x) => { v.highs = x; }, "A second solver that checks the LP's value.", false))];
+      selectField("Compare with HiGHS", [["always", "Yes"], ["never", "No"]], () => v.highs, (x) => { v.highs = x; }, "A second solver that checks the LP's value.", false))];
 }
 function pitPanel() {
   const p = spec.pit;

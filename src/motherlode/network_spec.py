@@ -1230,7 +1230,7 @@ def problem_size(problem):
 # --------------------------------------------------------------------------
 # Starting points.
 
-SOLVE = dict(precision="accurate", max_flow="auto", master="auto", schedule=True, restarts=0, max_solves=12, highs="auto", pit_limit=True)
+SOLVE = dict(precision="accurate", max_flow="auto", master="auto", schedule=True, restarts=0, max_solves=12, highs="never", pit_limit=True)
 
 
 def _constant(row):
