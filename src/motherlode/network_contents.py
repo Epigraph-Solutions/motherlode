@@ -90,6 +90,12 @@ class Routes:
     sinks: dict
     piles: dict  # material -> contents per tonne
     followed: list  # per material: whether its contents are followed block by block
+    # The steps chosen on the way: per route and per process, ``{trail: step}``.
+    # A trail is what was passed, ending in the material the choice is at
+    # (``None`` for a step that stands for all that share a mixture).
+    route_turns: list
+    process_turns: list
+    tracked: list  # per step: the materials it makes that are followed, or held with contents
 
 
 class RouteError(ValueError):
@@ -195,10 +201,10 @@ class _Builder:
         return [(sum((a[0] for a in combo), ()), sum((a[1] for a in combo), []))
                 for combo in itertools.product(*lists)]
 
-    def _step(self, k, q, pooled):
+    def _step(self, k, q, pooled, trail=()):
         """Alternatives for bundles ``q`` (1 + contents, blocks or 1) going
         into step ``k`` (standing for all of its material's takers if
-        ``pooled``)."""
+        ``pooled``). ``trail``: see ``Routes.route_turns``."""
         s, acts = self.c.steps[k], []
         if s.value.any():
             acts.append(("value", None, s.value @ q[1:]))
@@ -214,7 +220,7 @@ class _Builder:
                 self.mixed.add(sid)
             elif share > 0:
                 acts.append(("sink", sid, share * q[1:]))
-        lists = [self._walk(o, self._made(k, o, q)) for o in self.tracked[k]]
+        lists = [self._walk(o, self._made(k, o, q), trail) for o in self.tracked[k]]
         return [(labels, acts + rest) for labels, rest in self._combine(lists)]
 
     def _made(self, k, o, q):
@@ -236,7 +242,7 @@ class _Builder:
                              f"{self.net.materials[o].name}{many}", "processes", k)
         return out
 
-    def _walk(self, m, q):
+    def _walk(self, m, q, trail):
         acts = [("made", m, q[1:])]
         if not self.followed[m]:
             if self.stored[m] and self.rel[m].any():
@@ -246,8 +252,10 @@ class _Builder:
         for k in self._branches(m):
             at = self.private[m, k] if self.choice[m] else self.mat[m]
             label = (self.net.processes[k].name,) if self.choice[m] else ()
-            for labels, rest in self._step(k, q, pooled=not self.choice[m] and len(self.takers[m]) > 1):
-                out.append((label + labels, acts + [("put", at, q[0])] + rest))
+            turn = [("turn", trail + (m,), k)] if self.choice[m] else []
+            onward = trail + (m, k if self.choice[m] else None)
+            for labels, rest in self._step(k, q, not self.choice[m] and len(self.takers[m]) > 1, onward):
+                out.append((label + labels, acts + turn + [("put", at, q[0])] + rest))
         return out
 
     # ----------------------------------------------------------------
@@ -357,20 +365,20 @@ class _Builder:
 
         # Blocks.
         self.in_flows = False
-        route_profit, route_uses, names, path_of, outputs = [], [], [], [], []
+        route_profit, route_uses, names, path_of, outputs, route_turns = [], [], [], [], [], []
         for e in range(E):
             lists = []
             for o, out in enumerate(net.outputs):
                 if out.destination == e and np.any(out.tonnes):
                     q = np.vstack([out.tonnes, self.c.made[o]])
                     q[1:][~self.rel[out.material]] = 0.0
-                    lists.append(self._walk(out.material, q))
+                    lists.append(self._walk(out.material, q, (("output", o),)))
             for labels, acts in self._combine(lists):
                 route = len(names)
                 names.append(self.path_names[e] + (": " + ", ".join(labels) if labels else ""))
                 path_of.append(e)
                 p, u = profit[:, e].copy(), uses[e].copy()
-                puts = {}
+                puts, turns = {}, {}
                 for kind, key, amounts in acts:
                     if kind == "value":
                         p += amounts
@@ -378,22 +386,26 @@ class _Builder:
                         u[key] += amounts
                     elif kind == "put":
                         puts[key] = puts.get(key, 0.0) + amounts
+                    elif kind == "turn":
+                        turns[key] = amounts
                     else:
                         record(route, None, kind, key, amounts)
                 route_profit.append(p)
                 route_uses.append(u)
+                route_turns.append(turns)
                 outputs += [bzn.Output(route, m, a) for m, a in puts.items()]
 
         # Flows: steps on followed materials pass on only what isn't followed
         # block by block; the others are clones, one per route from them.
         self.in_flows = True
-        processes, process_of, shared, piles = [], [], [], {}
+        processes, process_of, shared, piles, process_turns = [], [], [], {}, []
         for k, q in enumerate(net.processes):
             if self.followed[q.input]:
                 at = self.private[q.input, k] if self.choice[q.input] else self.mat[q.input]
                 rates = {self.mat[o]: r for o, r in q.outputs.items() if o not in self.tracked[k]}
                 processes.append(bzn.Process(q.name, at, rates, q.value, q.use, q.limit))
                 process_of.append(k)
+                process_turns.append({})
         for m in self._pile_order():
             piles[m] = self._pile(m)
             bundle = np.r_[1.0, piles[m]][:, None]
@@ -403,6 +415,7 @@ class _Builder:
                 for labels, acts in alternatives:
                     at, value, use = len(processes), q.value, np.zeros(R) if q.use is None else np.array(q.use, dtype=float)
                     rates = {self.mat[o]: r for o, r in q.outputs.items() if o not in self.tracked[k]}
+                    turns = {}
                     for kind, key, amounts in acts:
                         if kind == "value":
                             value += float(amounts[0])
@@ -410,11 +423,14 @@ class _Builder:
                             use[key] += float(amounts[0])
                         elif kind == "put":
                             rates[key] = rates.get(key, 0.0) + float(amounts[0])
+                        elif kind == "turn":
+                            turns[key] = amounts
                         else:
                             record(None, at, kind, key, amounts)
                     name = q.name + (": " + ", ".join(labels) if labels else "")
                     processes.append(bzn.Process(name, self.mat[m], rates, value, use if use.any() else None, q.limit))
                     process_of.append(k)
+                    process_turns.append(turns)
                     clones.append(at)
                 if len(clones) > 1 and q.limit is not None:
                     shared.append((q.limit, clones))
@@ -440,7 +456,7 @@ class _Builder:
             np.column_stack(route_profit), route_uses, lower, upper,
             bzn.Network(self.materials, outputs, processes, net.investments, blends), names,
             np.array(path_of), np.array(process_of, dtype=int), np.array(self.material_of, dtype=int), made, sinks, piles,
-            self.followed,
+            self.followed, route_turns, process_turns, self.tracked,
         )
 
 

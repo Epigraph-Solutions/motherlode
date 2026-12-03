@@ -61,6 +61,10 @@ You can also put the unzipped files in that folder yourself and reload the page.
 **Pit solver** is *Automatic* by default: it uses the graphics card if it can, and
 OR-Tools on the processor if not.
 
+**Master solver** sets where Jaddle solves the master problem: the processor or the
+graphics card. *Automatic* uses the graphics card if it can. HiGHS races Jaddle on the
+processor either way, and the first to finish is used.
+
 ## Blocks that can never pay
 
 Before planning, Motherlode finds the *ultimate pit*: the blocks that could be
@@ -72,6 +76,9 @@ Minimums, grade targets and ratios can make a losing block useful, so any block
 that could help with one stays, with everything above it. The Summary tab says
 how many stay. To plan with every block, untick **Leave out blocks that can
 never pay**. The 3D view shows only the blocks planned with.
+
+The 3D view's info panel lists the five journeys that take the most rock, step by
+step from the pit to where it ends up.
 
 ## Processing that changes tonnes and grade
 

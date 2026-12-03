@@ -23,6 +23,13 @@
     --dest-3: #eda100;
     --dest-4: #e87ba4;
     --dest-5: #008300;
+    /* Journeys: any two can touch, so all pairs are checked in both modes. */
+    --journey-0: #257de0;
+    --journey-1: #f2a600;
+    --journey-2: #ee7fac;
+    --journey-3: #008300;
+    --journey-4: #4a3aa7;
+    --journey-other: #4b5261;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
@@ -41,6 +48,12 @@
       --dest-3: #c98500;
       --dest-4: #d55181;
       --dest-5: #008300;
+      --journey-0: #338ced;
+      --journey-1: #d28e05;
+      --journey-2: #e24d8b;
+      --journey-3: #008300;
+      --journey-4: #6a45d0;
+      --journey-other: #c3c9d4;
     }
   }
   :root[data-theme="dark"] {
@@ -59,6 +72,12 @@
     --dest-3: #c98500;
     --dest-4: #d55181;
     --dest-5: #008300;
+    --journey-0: #338ced;
+    --journey-1: #d28e05;
+    --journey-2: #e24d8b;
+    --journey-3: #008300;
+    --journey-4: #6a45d0;
+    --journey-other: #c3c9d4;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; }
@@ -76,7 +95,7 @@
     padding: 12px 14px;
     backdrop-filter: blur(6px);
   }
-  #info { top: 16px; left: 16px; width: 290px; }
+  #info { top: 16px; left: 16px; width: 320px; max-height: calc(100% - 140px); overflow-y: auto; }
   #stock { top: 16px; right: 16px; width: 320px; max-height: calc(100% - 120px); overflow-y: auto; }
   .hidden { display: none; }
   button[aria-pressed="true"] { background: var(--border); }
@@ -87,6 +106,24 @@
   .stats dt { color: var(--muted); }
   .stats dd { margin: 0; text-align: right; }
   #legend { margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .journey { padding: 8px 0; border-bottom: 1px solid var(--grid); }
+  .journey:last-of-type { border-bottom: 0; }
+  .journey .head {
+    width: 100%; padding: 0; border: 0; border-radius: 4px; text-align: left; color: inherit;
+    display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums;
+  }
+  .journey .head[aria-pressed="true"] { background: none; }
+  .journey.picked { margin: 0 -6px; padding: 8px 6px; border-radius: 6px; background: var(--grid); }
+  .journey.picked li span { background: var(--bg); }
+  .journey .head i { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+  .journey .head b { font-weight: 600; }
+  .journey .head span { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .journey ol { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; font-size: 12px; }
+  .journey li { display: inline-flex; align-items: center; gap: 4px; }
+  .journey li + li::before { content: "→"; color: var(--muted); }
+  .journey li span { padding: 1px 6px; border: 1px solid transparent; border-radius: 5px; background: var(--grid); overflow-wrap: anywhere; }
+  .journey li.pit span, .journey li.end span { background: none; border-color: var(--muted); font-weight: 600; }
+  .journey li.rock span { background: none; border: 0; padding: 1px 0; color: var(--muted); font-style: italic; }
   .bar { height: 10px; border-radius: 3px; margin: 4px 0 2px; }
   .ticks { display: flex; justify-content: space-between; }
   .swatch { display: inline-flex; align-items: center; gap: 4px; margin: 4px 8px 0 0; }
@@ -147,6 +184,7 @@
     <dt id="lValue">Discounted value</dt><dd id="sValue">0</dd>
   </dl>
   <div id="legend"></div>
+  <div id="journeys"></div>
 </div>
 
 <div id="stock" class="panel">
@@ -187,6 +225,7 @@
   </label>
   <label>Colour
     <select id="colour">
+      <option value="journey">journey</option>
       <option value="destination">path</option>
       <option value="grade">grade</option>
       <option value="period">average period dug</option>
@@ -313,14 +352,27 @@ function updateHeaps() {
 }
 function colourHeaps() {
   heaps.forEach((h) => {
-    h.cone.material.color.set(destColour(h.pile.destination));
+    h.cone.material.color.set(colourMode === "journey" ? css("--muted") : destColour(h.pile.destination));
     h.pad.material.color.set(css("--pad"));
   });
 }
 
-let time = 0, mode = "rock", colourMode = "destination", playing = false;
+// Of each block: the journey that takes most of it (-1: never dug), and the
+// ones that take any, as bits.
+const JOURNEYS = D.journeys && D.journeys.most && D.journeys.shown.length ? D.journeys : null;
+const mostOf = new Int32Array(N).fill(-1), takesOf = new Int32Array(N);
+if (JOURNEYS) D.dug_blocks.forEach((b, s) => { mostOf[b] = JOURNEYS.most[s]; takesOf[b] = JOURNEYS.takes[s]; });
+const journeyColour = (n) => css(n < JOURNEYS.shown.length ? `--journey-${n}` : "--journey-other");
+
+let time = 0, mode = "rock", colourMode = JOURNEYS ? "journey" : "destination", playing = false;
+let picked = null;  // the journey whose blocks are picked out
 
 function colourOf(b) {
+  if (colourMode === "journey") {
+    if (mostOf[b] < 0) return new THREE.Color(css("--waste"));
+    if (picked !== null) return new THREE.Color(takesOf[b] >> picked & 1 ? journeyColour(picked) : css("--pad"));
+    return new THREE.Color(journeyColour(mostOf[b]));
+  }
   if (colourMode === "destination") {
     const e = D.destination[b];
     return new THREE.Color(e >= 0 ? destColour(e) : css("--waste"));
@@ -392,7 +444,13 @@ function updateStats() {
 function updateLegend() {
   const L = $("legend");
   const waste = `<span class="swatch"><i style="background:var(--waste)"></i>${colourMode === "grade" ? "waste" : "never dug"}</span>`;
-  if (colourMode === "destination") {
+  if (colourMode === "journey") {
+    const other = `<span class="swatch"><i style="background:var(--${picked === null ? "journey-other" : "pad"})"></i>other journeys</span>`;
+    const rest = picked !== null || mostOf.includes(JOURNEYS.shown.length) ? other : "";
+    const told = picked === null ? "Journey taken by most of the block (colours below)"
+      : `Blocks that take journey ${picked + 1}, wholly or in part`;
+    L.innerHTML = `${told}<br>${rest}${waste}`;
+  } else if (colourMode === "destination") {
     let sw = "";
     for (let e = 0; e < D.num_destinations; e++) {
       sw += `<span class="swatch"><i style="background:${destColour(e)}"></i>${destName(e)}</span>`;
@@ -407,6 +465,58 @@ function updateLegend() {
     L.innerHTML = `Average period dug<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
       <div class="ticks"><span>1</span><span>${fmt((T + 1) / 2, 1)}</span><span>${T}</span></div>${waste}`;
   }
+}
+
+// The most used ways through the whole network, pit to sink.
+function updateJourneys() {
+  const J = D.journeys, box = $("journeys");
+  box.replaceChildren();
+  if (!J || !J.shown.length) return;
+  const add = (tag, parent, text, className) => {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (className) node.className = className;
+    parent.appendChild(node);
+    return node;
+  };
+  add("h2", box, J.more ? `Top ${J.shown.length} journeys, pit to sink` : "Journeys, pit to sink");
+  add("div", box, "Over the whole plan, by tonnes of rock dug. Boxes are places and steps; italics are what is moved." + (JOURNEYS ? " Click a journey to see only its blocks." : ""), "sub").style.marginBottom = "0";
+  J.shown.forEach((journey, n) => {
+    const part = add("div", box, null, n === picked ? "journey picked" : "journey");
+    const head = add(JOURNEYS ? "button" : "div", part, null, "head");
+    if (JOURNEYS) {
+      head.setAttribute("aria-pressed", String(n === picked));
+      head.title = n === picked ? "Show every journey" : "Show only the blocks that take this journey";
+      head.onclick = () => {
+        picked = n === picked ? null : n;
+        setColourMode("journey");
+        $("journeys").querySelectorAll("button")[n].focus({ preventScroll: true });
+      };
+    }
+    if (colourMode === "journey") add("i", head).style.background = journeyColour(n);
+    if (colourMode === "destination") journey.routes.forEach((e) => {
+      const dot = add("i", head);
+      dot.style.background = destColour(e);
+      dot.title = destName(e);
+    });
+    const share = 100 * journey.tonnes / J.total;
+    add("b", head, `${n + 1}. ${share > 0 && share < 0.1 ? "under 0.1" : fmt(share, 1)}% of the rock`);
+    add("span", head, `${kt(journey.tonnes)} kt`);
+    const list = add("ol", part);
+    const step = (text, className) => add("span", add("li", list, null, className), text);
+    step("Pit", "pit");
+    journey.steps.forEach(([kind, name], k) => {
+      const last = k === journey.steps.length - 1;
+      if (kind === "left") step("still there when the plan ends", "end");
+      else if (kind === "nothing") step("nothing is made from it", "end");
+      else if (kind === "stockpile") step(/pile/i.test(name) ? name : `${name} (stockpile)`, last ? "end" : "");
+      else step(name, last ? "end" : kind === "material" ? "rock" : "");
+    });
+  });
+  const notes = [];
+  if (J.more) notes.push(`${J.more} smaller ${J.more === 1 ? "journey is" : "journeys are"} not shown.`);
+  if (J.shared) notes.push("Rock made into two or more products is counted in each one's journey, so the shares can add up to more than 100%.");
+  if (notes.length) add("div", box, notes.join(" "), "sub").style.margin = "4px 0 0";
 }
 
 // Stockpile panel: small SVG charts over the periods, drawn once per colour
@@ -778,7 +888,15 @@ slider.oninput = () => { setPlaying(false); setTime(+slider.value / STEPS); };
 $("next").onclick = () => setTime(Math.floor(time + 1e-9) + 1);
 $("prev").onclick = () => setTime(Math.ceil(time - 1e-9) - 1);
 $("mode").onchange = (e) => { mode = e.target.value; update(true); };
-$("colour").onchange = (e) => { colourMode = e.target.value; recolour(); updateLegend(); };
+function setColourMode(value) {
+  colourMode = value;
+  if (value !== "journey") picked = null;
+  $("colour").value = value;
+  recolour(); updateLegend(); updateJourneys();
+}
+$("colour").onchange = (e) => setColourMode(e.target.value);
+if (!JOURNEYS) $("colour").querySelector('[value="journey"]').remove();
+$("colour").value = colourMode;
 
 function resize() {
   const w = container.clientWidth, h = container.clientHeight;
@@ -788,7 +906,7 @@ function resize() {
 }
 window.addEventListener("resize", resize);
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-  renderer.setClearColor(css("--bg")); recolour(); updateLegend(); buildStock();
+  renderer.setClearColor(css("--bg")); recolour(); updateLegend(); updateJourneys(); buildStock();
 });
 
 renderer.setClearColor(css("--bg"));
@@ -797,6 +915,7 @@ recolour();
 buildStock();
 update(true);
 updateLegend();
+updateJourneys();
 // ?t=2.5 opens the page at that time (in periods).
 const startTime = parseFloat(new URLSearchParams(location.search).get("t"));
 if (Number.isFinite(startTime)) setTime(startTime);

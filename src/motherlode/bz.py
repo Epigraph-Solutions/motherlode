@@ -1093,17 +1093,53 @@ def scale_lp(lp):
     return scaled, cols, size * rows
 
 
-def solve_lp(lp, crossover=False, **options):
+MASTER_DEVICES = ("auto", "cpu", "gpu")
+
+
+def master_device(name):
+    """Jaddle's device for the master, as ``solve_lp`` takes it: ``None`` for
+    "auto" (JAX's own choice, the graphics card if it can be used). Raises
+    ``ValueError`` if it isn't one, or there is no such device."""
+    if name not in MASTER_DEVICES:
+        raise ValueError(f"unknown master device {name!r}")
+    if name == "auto":
+        return None
+    try:
+        return jax.devices(name)[0]
+    except RuntimeError:
+        raise ValueError("no graphics card that JAX can use was found" if name == "gpu" else f"JAX has no {name!r}") from None
+
+
+@contextmanager
+def jax_device(device):
+    """Run everything inside on ``device`` (``None``: no change), other
+    threads' work too (``jax.default_device`` is for one thread only)."""
+    before = jax.config.jax_default_device
+    if device is not None:
+        jax.config.update("jax_default_device", device)
+    try:
+        yield
+    finally:
+        jax.config.update("jax_default_device", before)
+
+
+def solve_lp(lp, crossover=False, device=None, **options):
     """Solve ``lp`` (a ``jl.LP`` with no equality rows) and return its
     ``SaddleState`` as NumPy arrays. Jaddle and HiGHS race on ``scale_lp(lp)``
     (``jl.solve_concurrent``) and the first converged solution is used.
     ``options`` go to Jaddle, but ``max_seconds`` bounds both. Raises
-    ``RuntimeError`` if neither converges.
+    ``RuntimeError`` if neither converges. ``device``: where Jaddle runs, as
+    ``master_device`` gives it (HiGHS always runs on the processor).
 
     Both presolve, so Jaddle can't be warm-started and doesn't see the LP's
     own shape. HiGHS always ends at a vertex (without its crossover, its
     interior point method may stop short of converging). ``crossover``: take
     Jaddle's solution to a vertex too, for an exact solution and duals."""
+    with jax_device(device):
+        return _solve_lp(lp, crossover, options)
+
+
+def _solve_lp(lp, crossover, options):
     scaled, cols, rows = scale_lp(lp)
     result = jl.solve_concurrent(scaled, run_crossover=True, **options)
     if not result["converged"]:

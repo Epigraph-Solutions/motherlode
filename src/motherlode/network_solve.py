@@ -174,7 +174,7 @@ def solve(path, out=None):
     from motherlode import bz
     from motherlode import bz_network as bzn
     from motherlode import bz_stockpiles as bzs
-    from motherlode import minelib, pit_limit
+    from motherlode import journeys, minelib, pit_limit
     from motherlode import rounding_network
 
     jo.configure_jax("float32" if crude else "float64")
@@ -190,6 +190,15 @@ def solve(path, out=None):
     if max_flow == "auto":
         print("Pit solver: the graphics card" if bz.choose_max_flow(max_flow) == "gpu" else
               f"Pit solver: OR-Tools ({bz.gpu_problem()})")
+
+    try:
+        device = bz.master_device(settings["master"])
+    except ValueError as error:
+        raise SystemExit(f"The master problem can't be run there: {error}.\n"
+                         "Set the master solver to Automatic or Processor instead.")
+    where = "processor" if (device or jax.devices()[0]).platform == "cpu" else "graphics card"
+    print(f"Master solver: Jaddle on the {where}, racing HiGHS on the processor")
+    tolerance["device"] = device
 
     folder = paths.minelib_data() / pit.name
     arcs = minelib.read_precedence(folder / f"{pit.name}.prec", pit.num_blocks)
@@ -282,6 +291,8 @@ def solve(path, out=None):
     else:
         grade_label, grade = minelib.colour_values(pit.name, blocks, block_value)
 
+    named = {k: {d["id"]: d.get("name") or d["id"] for d in spec.get(k) or []} for k in ("destinations", "sinks")}
+
     def report(key, lp_w, z_w, u_w, mu_w, upper_w, title, builds, spent, bound, investments=None, schedule=None, **more):
         prices = prices_of(lp_w, z_w, u_w, mu_w)
         stage_data = schematic_data(problem, lp_w, z_w, u_w, upper_w, spent, builds, prices)
@@ -289,6 +300,7 @@ def solve(path, out=None):
         page = bzn.viewer_data(lp_w, z_w, u_w, blocks, profit, uses, upper_w, discount, grade, grade_label,
                                title=title, names=names, feed_resources=problem.feed_resources, prices=prices,
                                investments=investments, grid=pit.blocks)
+        page["journeys"] = journeys.journeys(problem, lp_w, z_w, u_w, named)
         if problem.routes is not None:  # a tonne's price leaves out what its contents are worth
             for m, shown in zip(problem.material_of, page["network"]["materials"]):
                 if problem.routes.followed[m]:

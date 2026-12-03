@@ -456,6 +456,8 @@ class Problem:
     process_of: np.ndarray = None
     material_of: np.ndarray = None
     outputs: list = field(default_factory=list)  # the problem's own
+    materials: list = field(default_factory=list)
+    processes: list = field(default_factory=list)
     path_profit: np.ndarray = None  # (blocks, the problem's paths)
     routes: object = None
 
@@ -778,7 +780,7 @@ class _Compiler:
         self._flow_warnings(network, upper)
         self._open_early(uses, upper, tonnes, investments)
         names = [d.get("name") or d["id"] for d in lists["destinations"]]
-        routes, path_profit, own_outputs = None, profit, network.outputs
+        routes, path_profit, own = None, profit, network
         if lists["contents"] and E and not issues.errors:
             routes = self._routes(network, profit, uses, lower, upper, names, carried, steps, targets)
         if routes is not None:
@@ -796,7 +798,7 @@ class _Compiler:
             profit, uses, lower, upper, discount, network, names,
             tonnes, grade, p.get("grade_label") or (str(p["grade"]) if grade is not None else ""),
             self._guess(profit, network), self.index, self._feed_resources(uses), sinks,
-            self.sources, path_of, process_of, material_of, own_outputs, path_profit, routes,
+            self.sources, path_of, process_of, material_of, own.outputs, own.materials, own.processes, path_profit, routes,
         )
         if not issues.errors:
             # The solver's own checks, for anything missed above.
@@ -1228,7 +1230,7 @@ def problem_size(problem):
 # --------------------------------------------------------------------------
 # Starting points.
 
-SOLVE = dict(precision="accurate", max_flow="auto", schedule=True, restarts=0, max_solves=12, highs="auto", pit_limit=True)
+SOLVE = dict(precision="accurate", max_flow="auto", master="auto", schedule=True, restarts=0, max_solves=12, highs="auto", pit_limit=True)
 
 
 def _constant(row):

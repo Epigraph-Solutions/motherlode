@@ -324,6 +324,91 @@ def test_contents_pile(home):
     assert len(r["resources"]) == len(spec["resources"])
 
 
+def journeys_of(spec):
+    """``{journey: tonnes of rock}`` of the LP's solution, and the report."""
+    from scipy.optimize import linprog
+
+    from motherlode import bz_network, journeys, minelib
+
+    p, _ = compiled(spec)
+    arcs = minelib.read_precedence(paths.minelib_data() / "tiny" / "tiny.prec", 75)
+    lp = bz_network.build_network_lp(p.profit, arcs, p.uses, p.lower, p.upper, p.discount, p.network)
+    full = lp.full_lp()
+    found = linprog(full.c, A_ub=full.A_ineq, b_ub=full.b_ineq, bounds=np.c_[full.lower_bounds, full.upper_bounds], method="highs")
+    names = {k: {d["id"]: d["name"] for d in spec[k]} for k in ("destinations", "sinks")}
+    z, u = found.x[:lp.n], found.x[lp.n:]
+    report = journeys.journeys(p, lp, z, u, names, top=50)
+    out = {" > ".join(name or kind for kind, name in j["steps"]): j["tonnes"] for j in report["shown"]}
+    assert len(out) == len(report["shown"]) <= 50
+    # Every dug block's own journeys, against the paths it was sent down.
+    dug = np.flatnonzero(lp.dug_by(z)[-1] > 1e-3)
+    assert len(report["most"]) == len(report["takes"]) == len(dug)
+    for b, most, takes in zip(dug, report["most"], report["takes"]):
+        journey = report["shown"][most]
+        assert takes >> most & 1 and any(lp.sent(z)[:, e, b].sum() > 1e-6 for e in journey["routes"])
+    return out, report, lp.flows(u)
+
+
+def test_journeys(home):
+    """The rock on every journey from the pit to a sink."""
+    # No contents: the mixture is split, and passes a stockpile.
+    found, report, x = journeys_of(sink_problem(split=True, move=False))
+    assert not report["shared"] and np.isclose(sum(found.values()), report["total"], rtol=1e-4)
+    for name, p in (("Ship > Port", 0), ("Ship away > Other port", 1)):
+        assert np.isclose(sum(r for j, r in found.items() if j.endswith(name)), x[p].sum(), rtol=1e-3, atol=1)
+    found, report, x = journeys_of(sink_problem(stored=True, move=True))
+    shipped = sum(r for j, r in found.items() if j.endswith("Ore > Truck > Ore at rail > Ship > Port"))
+    assert shipped > 0 and np.isclose(shipped, x[0].sum(), rtol=1e-3)
+    assert np.isclose(sum(found.values()), report["total"], rtol=1e-4)
+    assert any(("stockpile", "Ore") in j["steps"] for j in report["shown"])
+
+    # Contents: each block's options show, and two products make two journeys.
+    # A block is 1000 t of rock and 100 t of ore.
+    found, report, x = journeys_of(fe_problem())
+    start = "Plant feed 1 > A > "
+    b, c = found[start + "Option 1 > B > Sell B > Port"], found[start + "Option 1 > C > Sell C > Yard"]
+    assert report["shared"] and np.isclose(b, c) and np.isclose(b, 10 * x[0].sum(), rtol=1e-3)
+    assert np.isclose(found[start + "Option 2 > B > Sell B > Port"], 10 * x[1].sum(), rtol=1e-3)
+    assert np.isclose(sum(found.values()) - c, report["total"], rtol=1e-4)
+
+    # A choice further on, a mixture followed through two ways, and a choice
+    # after a stockpile.
+    spec = fe_problem()
+    spec["processes"].append(dict(id="leach", name="Leach", input="C", outputs={"B": 0.4}, sinks={}, value=-3, use={}, limit=None,
+                                  rates={"B": {"fe": {"fe": 0.9}}}))
+    found, report, x = journeys_of(spec)
+    leached = found[start + "Option 1 > C > Leach > B > Sell B > Port"]
+    assert leached > 0 and np.isclose(leached, 10 * x[-1].sum() / 0.3, rtol=1e-3)  # 0.3 t of C per tonne of ore
+    spec = fe_problem()
+    spec["materials"].append(dict(id="rail", name="Rail", unit="t", capacity=0))
+    truck = dict(input="B", sinks={}, use={}, limit=None)
+    spec["processes"][2]["input"] = "rail"
+    spec["processes"] += [dict(truck, id="t1", name="Truck", outputs={"rail": 1}, value=-1),
+                          dict(truck, id="t2", name="Belt", outputs={"rail": 1}, value=0, limit=100)]
+    found, report, x = journeys_of(spec)
+    assert any(j.endswith("B > Truck > Rail > Sell B > Port") for j in found)
+    assert any(j.endswith("B > Belt > Rail > Sell B > Port") for j in found)
+    spec = fe_problem(stored=True)
+    spec["materials"][0]["contents"] = {"fe": "highest"}
+    spec["materials"].append(dict(id="F", name="F", unit="t", capacity=0))
+    for p in spec["processes"][:2]:
+        p["input"] = "F"
+    spec["processes"].append(dict(id="rec", name="Reclaim", input="A", outputs={"F": 1}, sinks={}, value=0, use={}, limit=None))
+    spec["processes"][0]["limit"] = 150
+    found, report, x = journeys_of(spec)
+    for option in (1, 2):
+        taken = [r for j, r in found.items() if j.startswith(f"{start}Reclaim > F > Option {option} > B")]
+        assert len(taken) <= 1 and np.isclose(sum(taken), 10 * x[option - 1].sum(), rtol=1e-3, atol=10)
+
+    # Material going round in a loop: the journeys end.
+    spec = sink_problem(move=True)
+    spec["blends"] = []
+    spec["processes"].append(dict(id="back", name="Send back", input="m2", outputs={"m1": 0.5}, sinks={}, value=1000, use={}, limit=100))
+    found, report, x = journeys_of(spec)
+    assert x[-1].sum() > 0 and all(j.count("Truck") <= 1 for j in found)
+    assert np.isclose(sum(found.values()), report["total"], rtol=1e-3)
+
+
 def test_contents_target(home):
     """A grade target on a content, in the LP and the schedule."""
     spec = fe_problem()
@@ -578,6 +663,41 @@ def solved(home, spec, name):
                           capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads((home / "runs" / name / "result.json").read_text())["stages"]
+
+
+def test_master_device(home):
+    """The master's device: all of its work runs there, and only its work."""
+    import jax
+
+    from motherlode import bz
+
+    cpu = bz.master_device("cpu")
+    assert bz.master_device("auto") is None and cpu.platform == "cpu"
+    with pytest.raises(ValueError, match="unknown"):
+        bz.master_device("abacus")
+    before = jax.config.jax_default_device
+    with bz.jax_device(cpu):
+        assert jax.config.jax_default_device == cpu
+        with bz.jax_device(None):
+            assert jax.config.jax_default_device == cpu
+    with pytest.raises(KeyError), bz.jax_device(cpu):
+        raise KeyError
+    assert jax.config.jax_default_device == before
+
+    spec = network_spec.TEMPLATES["plain"](network_spec.load_pit("tiny"))
+    assert spec["solve"]["master"] == "auto"
+    values, said = {}, {}
+    for master in ("auto", "cpu", "gpu", "abacus"):  # JAX has no graphics card here
+        spec["solve"].update(master=master, schedule=False, highs="never", max_flow="ortools")
+        (home / "m.json").write_text(json.dumps(spec))
+        done = subprocess.run([sys.executable, "-m", "motherlode", "solve", "m.json", master], cwd=home,
+                              capture_output=True, text=True, timeout=600)
+        said[master] = done.stdout + done.stderr
+        if done.returncode == 0:
+            values[master] = json.loads((home / master / "result.json").read_text())["stages"]["lp"]["value"]
+    assert list(values) == ["auto", "cpu"] and np.isclose(values["auto"], values["cpu"], rtol=1e-4), said
+    assert "Jaddle on the processor" in said["cpu"]
+    assert "no graphics card" in said["gpu"] and "Traceback" not in said["gpu"] + said["abacus"]
 
 
 def test_optional_destination(home):
