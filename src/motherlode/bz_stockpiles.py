@@ -61,9 +61,8 @@ from time import perf_counter
 import numpy as np
 import scipy.sparse as sp
 
-import jaddle.jaddle_linear as jl
 
-from motherlode import bz, paths
+from motherlode import bz, linear, paths
 
 
 @dataclass
@@ -185,7 +184,7 @@ class StockpileLP(bz.ScheduleLP):
         """The whole LP over ``[z, u]`` in Jaddle's minimisation form."""
         n, m, nu = self.n, len(self.arcs), len(self.g)
         P = _precedence_rows(self.arcs, n)
-        return jl.LP(
+        return linear.LP(
             c=-np.r_[self.cost, self.g],
             A_eq=sp.csc_matrix((0, n + nu)),
             b_eq=np.zeros(0),
@@ -426,7 +425,7 @@ def solve_master(lp, part, crossover=False, **tolerance):
     group_arcs = bz.group_arcs(lp.arcs, part, num_groups)
     m = len(group_arcs)
     P = _precedence_rows(group_arcs, num_groups)
-    master = jl.LP(
+    master = linear.LP(
         c=-np.r_[np.bincount(part, weights=lp.cost, minlength=num_groups), lp.g],
         A_eq=sp.csc_matrix((0, num_groups + nu)),
         b_eq=np.zeros(0),
@@ -782,8 +781,6 @@ if __name__ == "__main__":
 
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
-    import jax
-    import jaddle.jaddle_optimisers as jo
     from scipy.optimize import linprog
 
     from motherlode import minelib
@@ -864,7 +861,10 @@ if __name__ == "__main__":
     data = args.data or str(paths.minelib_data() / args.name)
 
     # The precision must be set before JAX computes anything.
-    jo.configure_jax("float16" if args.crude else "float64")
+    if bz.has_jaddle():
+        import jaddle.jaddle_optimisers as jo
+
+        jo.configure_jax("float16" if args.crude else "float64")
     # Crude mode: float32 can't reliably reach 1e-7 residuals, so the master
     # stops at 1e-4 and BZ at a 0.1% gap; no crossover and no exact pricing.
     master_tol = 1e-3 if args.crude else 1e-7
@@ -1159,8 +1159,7 @@ if __name__ == "__main__":
     # sizes its worker pool by the memory left.
     pricing.close()
     del pricing, start_part
-    jl._solve_programs.cache_clear()
-    jax.clear_caches()
+    bz.free_jaddle()
     gc.collect()
 
     if args.schedule:

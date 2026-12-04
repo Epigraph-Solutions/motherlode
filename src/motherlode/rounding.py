@@ -47,7 +47,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import linprog
 
-from motherlode import paths
+from motherlode import bz, paths
 
 
 @dataclass
@@ -201,6 +201,26 @@ def _cone_sums_kernel():
     return chunk_sums
 
 
+def _cone_sums_numpy(j0, targets, needers, vs, n):
+    """``_cone_sums_kernel``'s sums, in NumPy."""
+    words, k = vs.shape[1], vs.shape[2]
+    cols = j0 + np.arange(32 * words)
+    inside = cols < n
+    own_row, own_word = cols[inside], (np.arange(32 * words) // 32)[inside]
+    own_bit = np.left_shift(np.uint32(1), (np.arange(32 * words) % 32).astype(np.uint32))[inside]
+    bits = np.zeros((n + 1, words), np.uint32)  # row n stays empty
+    np.bitwise_or.at(bits, (own_row, own_word), own_bit)
+    for t, c in zip(targets, needers):
+        real = t < n  # the others are padding
+        t = t[real]
+        bits[t] |= np.bitwise_or.reduce(bits[c[real]], axis=1)
+    np.bitwise_and.at(bits, (own_row, own_word), ~own_bit)
+    total = np.zeros((n, k), vs.dtype)
+    for s in range(32):
+        total += ((bits[:n] >> np.uint32(s)) & 1).astype(vs.dtype) @ vs[s]
+    return total
+
+
 def successor_value(block_arcs, z, value, members, memory=1 << 30, width=64):
     """For each block in ``members``, the total ``value`` of the members that
     need it, directly or not (its downward cone, itself excluded); 0 for
@@ -211,16 +231,14 @@ def successor_value(block_arcs, z, value, members, memory=1 << 30, width=64):
     member), so every path between members stays inside them. The cones
     overlap, so they are computed exactly as bitsets: sweeping from the
     deepest level up, a block's set is itself plus the union of the sets of
-    the blocks that need it. This runs in JAX (on the GPU if there is one).
+    the blocks that need it. This runs in JAX on the GPU if there is one it can
+    use, and in NumPy if not.
     The columns (the blocks counted) are processed in chunks, as many as fit
     in about ``memory`` bytes of device memory at a time.
 
     Each step of the sweep updates a batch of blocks on one level at once:
     row ``i`` lists up to ``width`` blocks that need block ``i``, and a block
     needed by more has its list split over several rows, in later steps."""
-    import jax
-    import jax.numpy as jnp
-
     idx = np.flatnonzero(members)
     n, nB = len(idx), len(z)
     value = np.asarray(value, dtype=np.float64)
@@ -278,16 +296,22 @@ def successor_value(block_arcs, z, value, members, memory=1 << 30, width=64):
     needers = needers.reshape(num_steps, batch, width)
     del needer, needed, slot, row_of_arc, where, order, key
 
-    dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
     columns = 32 * words
-    chunk_sums = _cone_sums_kernel()
-    targets, needers = jax.device_put(targets), jax.device_put(needers)
+    if bz.jax_gpu() is None:
+        chunk_sums, dtype = _cone_sums_numpy, np.float64
+    else:
+        import jax
+        import jax.numpy as jnp
+
+        chunk_sums = _cone_sums_kernel()
+        dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
+        targets, needers = jax.device_put(targets), jax.device_put(needers)
     total = np.zeros((n, k))
     for j0 in range(0, n, columns):
         vj = np.zeros((columns, k))
         vj[: min(columns, n - j0)] = v[j0 : j0 + columns]
         vs = vj.reshape(words, 32, k).transpose(1, 0, 2)  # vs[s, w] = column 32 w + s
-        total += np.asarray(chunk_sums(np.int32(j0), targets, needers, jnp.asarray(vs, dtype), n=n))
+        total += np.asarray(chunk_sums(np.int32(j0), targets, needers, np.asarray(vs, dtype), n=n))
     out[idx] = total
     return out[:, 0] if single else out
 

@@ -68,8 +68,6 @@ from time import perf_counter
 import numpy as np
 import scipy.sparse as sp
 
-import jaddle.jaddle_linear as jl
-
 from motherlode import bz, paths
 from motherlode import bz_stockpiles as bzs
 
@@ -1059,8 +1057,6 @@ if __name__ == "__main__":
 
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
-    import jax
-    import jaddle.jaddle_optimisers as jo
     from scipy.optimize import linprog
 
     from motherlode import minelib
@@ -1099,7 +1095,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     data = args.data or str(paths.minelib_data() / args.name)
 
-    jo.configure_jax("float32" if args.crude else "float64")
+    if bz.has_jaddle():
+        import jaddle.jaddle_optimisers as jo
+
+        jo.configure_jax("float32" if args.crude else "float64")
     master_tol = 1e-3 if args.crude else 1e-7
     MASTER_TOLERANCE = dict(primal_feasibility_tolerance=master_tol, dual_feasibility_tolerance=master_tol,
                             dual_gap_tolerance=master_tol)
@@ -1287,8 +1286,7 @@ if __name__ == "__main__":
                        schedule=best["schedule"])
     elif round_schedule is not None:
         pricing.close()
-        jl._solve_programs.cache_clear()
-        jax.clear_caches()
+        bz.free_jaddle()
         gc.collect()
         schedule = round_schedule(lp, result, upper)
         z_s = rounding_network.schedule_to_lp(lp, schedule.period, schedule.split)

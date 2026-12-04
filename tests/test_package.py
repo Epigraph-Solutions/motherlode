@@ -667,12 +667,12 @@ def solved(home, spec, name):
 
 def test_master_device(home):
     """The master's device: all of its work runs there, and only its work."""
-    import jax
+    jax = pytest.importorskip("jax")
 
     from motherlode import bz
 
-    cpu = bz.master_device("cpu")
-    assert bz.master_device("auto") is None and cpu.platform == "cpu"
+    cpu = jax.devices("cpu")[0]  # JAX has no graphics card here
+    assert bz.master_device("auto") is None and bz.master_device("cpu") is None
     with pytest.raises(ValueError, match="unknown"):
         bz.master_device("abacus")
     before = jax.config.jax_default_device
@@ -696,7 +696,7 @@ def test_master_device(home):
         if done.returncode == 0:
             values[master] = json.loads((home / master / "result.json").read_text())["stages"]["lp"]["value"]
     assert list(values) == ["auto", "cpu"] and np.isclose(values["auto"], values["cpu"], rtol=1e-4), said
-    assert "Jaddle on the processor" in said["cpu"]
+    assert "HiGHS on the processor" in said["cpu"]
     assert "no graphics card" in said["gpu"] and "Traceback" not in said["gpu"] + said["abacus"]
 
 

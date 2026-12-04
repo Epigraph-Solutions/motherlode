@@ -5,7 +5,8 @@ model stockpiles, a network of transportation steps, plants and paths you
 might build, and limits on ore grade. You draw the problem on a web page that runs on your own
 computer, press **Solve**, and look at the schedule.
 
-Powered by [Jaddle](https://github.com/BrendanVR/Jaddle), from Epigraph Solutions.
+The GPU version is powered by [Jaddle](https://github.com/BrendanVR/Jaddle), from
+Epigraph Solutions.
 
 ## Install
 
@@ -61,9 +62,10 @@ You can also put the unzipped files in that folder yourself and reload the page.
 **Pit solver** is *Automatic* by default: it uses the graphics card if it can, and
 OR-Tools on the processor if not.
 
-**Master solver** sets where Jaddle solves the master problem: the processor or the
-graphics card. *Automatic* uses the graphics card if it can. HiGHS races Jaddle on the
-processor either way, and the first to finish is used.
+**Master solver** sets how the master problem is solved. On the *processor*, HiGHS
+solves it. On the *graphics card*, Jaddle solves it there while HiGHS races it on the
+processor, and the first to finish is used. *Automatic* uses the graphics card if it
+can. Jaddle comes with the GPU version only.
 
 ## Blocks that can never pay
 
@@ -125,6 +127,7 @@ In `src/motherlode`:
 | File | What it does |
 |---|---|
 | `bz.py` | the Bienstock–Zuckerberg (BZ) method and the pit solvers |
+| `linear.py` | the LPs, and solving one with HiGHS |
 | `bz_stockpiles.py`, `bz_network.py` | add stockpiles, then the transportation network |
 | `network_contents.py` | follows contents such as Fe through processing options |
 | `rounding*.py` | turn the LP's answer into a block-by-block schedule |

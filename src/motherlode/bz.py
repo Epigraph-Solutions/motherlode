@@ -6,9 +6,11 @@ model, so it can run on real instances such as MineLib's (see
 ``examples/minelib_bz.py``). The scheduling LP uses the cumulative ("by") variables
 ``x[b, t] = 1`` if block ``b`` is dug by the end of period ``t``, stored at
 index ``t * num_blocks + b``. Both of BZ's LPs, the max-flow pricing problem
-and the master, are solved with Jaddle (for the master, racing HiGHS, see ``solve_lp``;
-pricing can also use an exact max flow, OR-Tools' or push-relabel on the GPU,
-see ``PeriodPricing``).
+and the master, are LPs. Pricing uses an exact max flow, OR-Tools' or
+push-relabel on the GPU (see ``PeriodPricing``), and the master is solved with
+HiGHS. With a graphics card that JAX can use, Jaddle races HiGHS on the master
+(see ``solve_lp``). Jaddle and JAX are only imported for that, and for
+``MaxClosure``: without them everything runs on the processor.
 """
 
 import functools
@@ -17,16 +19,41 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from time import perf_counter
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 import scipy.sparse as sp
 
-import jaddle.jaddle_linear as jl
-import jaddle.jaddle_optimisers as jo
-from jaddle.jaddle_basic_types import SaddleState
+from motherlode import linear, paths
 
-from motherlode import paths
+
+def has_jaddle():
+    """Whether Jaddle (and so JAX) is installed."""
+    from importlib.util import find_spec
+
+    return find_spec("jaddle") is not None
+
+
+def jax_gpu():
+    """JAX's graphics card, or ``None`` if there is none it can use or Jaddle
+    isn't installed."""
+    if not has_jaddle():
+        return None
+    import jax
+
+    try:
+        return jax.devices("gpu")[0]
+    except RuntimeError:
+        return None
+
+
+def free_jaddle():
+    """Drop Jaddle's and JAX's compiled solvers, if they were ever loaded."""
+    import sys
+
+    if "jaddle.jaddle_linear" in sys.modules:
+        import jax
+
+        sys.modules["jaddle.jaddle_linear"]._solve_programs.cache_clear()
+        jax.clear_caches()
 
 
 @contextmanager
@@ -83,6 +110,13 @@ class MaxClosure:
     """
 
     def __init__(self, n, arcs, profile=None, **solver_options):
+        import jax
+        import jax.numpy as jnp
+
+        import jaddle.jaddle_linear as jl
+        import jaddle.jaddle_optimisers as jo
+        from jaddle.jaddle_basic_types import SaddleState
+
         arcs = np.asarray(arcs)
         m = len(arcs)
         self.n = n
@@ -151,6 +185,8 @@ class MaxClosure:
     def __call__(self, w):
         """Max-weight closure for weights ``w``, warm-started from the last call.
         Returns the closure, its value and an upper bound on the optimum."""
+        import jax.numpy as jnp
+
         w = np.asarray(w, dtype=np.float64)
         with jaddle_profile(self._profile):
             result = self._solve(jnp.asarray(w), self._warm)
@@ -162,6 +198,9 @@ class MaxClosure:
         """``__call__`` for each row of ``W``, solved together with vmap and
         each warm-started from the same row of the last ``solve_batch``.
         Returns the closures ``(k, n)``, their values and the upper bounds."""
+        import jax
+        import jax.numpy as jnp
+
         W = np.asarray(W, dtype=np.float64)
         k = len(W)
         if self._warm_batch is None or self._warm_batch.primal.shape[0] != k:
@@ -181,6 +220,8 @@ class MaxClosure:
 
     def batch(self, W):
         """Max-weight closures for each row of ``W``, solved together with vmap."""
+        import jax.numpy as jnp
+
         W = np.asarray(W, dtype=np.float64)
         with jaddle_profile(self._profile):
             result = self._solve_batch(jnp.asarray(W))
@@ -670,6 +711,8 @@ class PeriodPricing:
             solver_note = f"{copies} period copies on the GPU ({rounds} launch{'es' if rounds > 1 else ''} per pit solve)"
         elif solver == "jaddle":
             self._solvers, self._jaddle = [], MaxClosure(m, arcs, **(jaddle_options or {}))
+            import jaddle.jaddle_optimisers as jo
+
             options = jaddle_options or {}
             solver_note = (
                 f"Jaddle closure LPs ({options.get('profile') or jo._active_profile()}, "
@@ -905,7 +948,7 @@ class ScheduleLP:
         """The whole (reduced) LP in Jaddle's minimisation form."""
         n, m = self.n, len(self.arcs)
         P = _precedence_rows(self.arcs, n)
-        return jl.LP(
+        return linear.LP(
             c=-self.cost,
             A_eq=sp.csc_matrix((0, n)),
             b_eq=np.zeros(0),
@@ -1061,7 +1104,7 @@ def build_schedule_lp(
 
 
 def scale_lp(lp):
-    """``lp`` (a ``jl.LP`` with no equality rows) with its columns and rows
+    """``lp`` (a ``linear.LP`` with no equality rows) with its columns and rows
     rescaled to similar sizes, and the factors to undo it: ``x = cols *
     scaled x`` and ``duals = rows * scaled duals``.
 
@@ -1081,7 +1124,7 @@ def scale_lp(lp):
     rows = 1.0 / np.where(largest > 0, largest, 1.0)
     cost = cols * np.asarray(lp.c, dtype=np.float64)
     size = np.abs(cost).max(initial=0.0) or 1.0
-    scaled = jl.LP(
+    scaled = linear.LP(
         c=cost / size,
         A_eq=sp.csc_matrix((0, len(cols))),
         b_eq=np.zeros(0),
@@ -1097,23 +1140,27 @@ MASTER_DEVICES = ("auto", "cpu", "gpu")
 
 
 def master_device(name):
-    """Jaddle's device for the master, as ``solve_lp`` takes it: ``None`` for
-    "auto" (JAX's own choice, the graphics card if it can be used). Raises
-    ``ValueError`` if it isn't one, or there is no such device."""
+    """Where Jaddle runs the master, as ``solve_lp`` takes it: JAX's graphics
+    card, or ``None`` for HiGHS alone on the processor ("cpu", and "auto" when
+    there is no card Jaddle can use). Raises ``ValueError`` if ``name`` isn't
+    one, or there is no such device."""
     if name not in MASTER_DEVICES:
         raise ValueError(f"unknown master device {name!r}")
-    if name == "auto":
+    if name == "cpu":
         return None
-    try:
-        return jax.devices(name)[0]
-    except RuntimeError:
-        raise ValueError("no graphics card that JAX can use was found" if name == "gpu" else f"JAX has no {name!r}") from None
+    device = jax_gpu()
+    if device is None and name == "gpu":
+        raise ValueError("no graphics card that JAX can use was found" if has_jaddle() else
+                         "Jaddle, which solves it there, isn't installed")
+    return device
 
 
 @contextmanager
 def jax_device(device):
     """Run everything inside on ``device`` (``None``: no change), other
     threads' work too (``jax.default_device`` is for one thread only)."""
+    import jax
+
     before = jax.config.jax_default_device
     if device is not None:
         jax.config.update("jax_default_device", device)
@@ -1123,44 +1170,60 @@ def jax_device(device):
         jax.config.update("jax_default_device", before)
 
 
-def solve_lp(lp, crossover=False, device=None, info=None, **options):
-    """Solve ``lp`` (a ``jl.LP`` with no equality rows) and return its
-    ``SaddleState`` as NumPy arrays. Jaddle and HiGHS race on ``scale_lp(lp)``
-    (``jl.solve_concurrent``) and the first converged solution is used.
-    ``options`` go to Jaddle, but ``max_seconds`` bounds both. Raises
-    ``RuntimeError`` if neither converges. ``device``: where Jaddle runs, as
-    ``master_device`` gives it (HiGHS always runs on the processor). ``info``:
-    a dict to be given the ``"winner"`` of the race, "jaddle" or "highs".
+def solve_lp(lp, crossover=False, device="auto", info=None, **options):
+    """Solve ``lp`` (a ``linear.LP`` with no equality rows), rescaled by
+    ``scale_lp``, and return its ``linear.Solution``. ``device``: as
+    ``master_device`` gives it, or "auto" for ``master_device("auto")``.
 
-    Both presolve, so Jaddle can't be warm-started and doesn't see the LP's
-    own shape. HiGHS always ends at a vertex (without its crossover, its
-    interior point method may stop short of converging). ``crossover``: take
-    Jaddle's solution to a vertex too, for an exact solution and duals."""
-    with jax_device(device):
-        return _solve_lp(lp, crossover, info, options)
+    With ``None``, HiGHS solves it alone (``linear.solve_highs``), and of
+    ``options`` only ``max_seconds`` applies. With a graphics card, Jaddle on
+    it and HiGHS on the processor race (``jl.solve_concurrent``) and the first
+    converged solution is used; ``options`` go to Jaddle, but ``max_seconds``
+    bounds both. Raises ``RuntimeError`` if neither converges.
 
+    ``info``: a dict to be given the ``"winner"``, "jaddle" or "highs", and
+    whether it was ``"raced"``.
 
-def _solve_lp(lp, crossover, info, options):
+    Jaddle presolves, so it can't be warm-started and doesn't see the LP's own
+    shape. HiGHS always ends at a vertex. ``crossover``: take Jaddle's solution
+    to a vertex too, for an exact solution and duals."""
+    if isinstance(device, str):
+        device = master_device(device)
     scaled, cols, rows = scale_lp(lp)
-    result = jl.solve_concurrent(scaled, run_crossover=True, **options)
+    if device is None:
+        solution, winner = linear.solve_highs(scaled, options.get("max_seconds")), "highs"
+    else:
+        with jax_device(device):
+            solution, winner = _race(scaled, crossover, options)
+    if info is not None:
+        info.update(winner=winner, raced=device is not None)
+    return linear.Solution(
+        primal=cols * solution.primal,
+        dual_ineq=rows * solution.dual_ineq[: len(rows)],
+        dual_eq=np.zeros(0),
+    )
+
+
+def _race(scaled, crossover, options):
+    """Jaddle against HiGHS on ``scaled``: the solution and the winner."""
+    import jaddle.jaddle_linear as jl
+
+    model = jl.LP(**vars(scaled))
+    result = jl.solve_concurrent(model, run_crossover=True, **options)
     if not result["converged"]:
         legs = ", ".join(f"{name}: {leg['stop_reason']}" for name, leg in result["legs"].items())
-        raise RuntimeError(f"No solver converged on an LP with {len(cols):,} columns and {len(rows):,} rows ({legs})")
-    if info is not None:
-        info["winner"] = result["winner"]
+        m, n = scaled.A_ineq.shape
+        raise RuntimeError(f"No solver converged on an LP with {n:,} columns and {m:,} rows ({legs})")
     solution = result["solution"]
     # Float64 even when Jaddle works in less.
     primal = np.asarray(result["highs_solution"]["col_value"], dtype=np.float64)
     if crossover and result["winner"] == "jaddle":
-        crossed = jl.crossover(scaled, solution)
+        crossed = jl.crossover(model, solution)
         if crossed["converged"]:
             solution = crossed["solution"]
             primal = np.asarray(solution.primal, dtype=np.float64)
-    return SaddleState(
-        primal=cols * primal,
-        dual_ineq=rows * np.asarray(solution.dual_ineq, dtype=np.float64)[: len(rows)],
-        dual_eq=np.zeros(0),
-    )
+    dual = np.asarray(solution.dual_ineq, dtype=np.float64)
+    return linear.Solution(primal=primal, dual_ineq=dual, dual_eq=np.zeros(0)), result["winner"]
 
 
 def relabel(labels):
@@ -1235,7 +1298,7 @@ def solve_master(lp, part, crossover=False, **tolerance):
     num_groups = int(part.max()) + 1
     group_arc_list = group_arcs(lp.arcs, part, num_groups)
     m = len(group_arc_list)
-    master = jl.LP(
+    master = linear.LP(
         c=-np.bincount(part, weights=lp.cost, minlength=num_groups),
         A_eq=sp.csc_matrix((0, num_groups)),
         b_eq=np.zeros(0),
@@ -1257,8 +1320,8 @@ def refine(part, y):
 
 
 def highs_mark(race):
-    """The log's mark for a solve HiGHS won, from ``solve_lp``'s ``info``."""
-    return "*" if race["winner"] == "highs" else ""
+    """The log's mark for a race HiGHS won, from ``solve_lp``'s ``info``."""
+    return "*" if race.get("raced") and race["winner"] == "highs" else ""
 
 
 def run_bz(

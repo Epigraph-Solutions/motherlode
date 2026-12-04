@@ -14,8 +14,6 @@ classifiers = [
     "Private :: Do Not Upload",  # PyPI refuses it; remove to publish there
 ]
 dependencies = [
-    "jaddle>=0.4",
-    "jax>=0.10",
     "highspy>=1.14",
     "numpy>=2.0",
     "ortools>=9.12",
@@ -24,9 +22,9 @@ dependencies = [
 
 [project.optional-dependencies]
 # nvcc compiles the GPU max-closure solver the first time it is used.
-cuda13 = ["jaddle[cuda13]>=0.4", "nvidia-cuda-nvcc>=13,<14"]
-examples = ["matplotlib>=3.8"]
-dev = ["pytest>=8"]
+cuda13 = ["jaddle[cuda13]>=0.4", "jax>=0.10", "nvidia-cuda-nvcc>=13,<14"]
+examples = ["jaddle>=0.4", "jax>=0.10", "matplotlib>=3.8"]
+dev = ["jaddle>=0.4", "jax>=0.10", "pytest>=8"]
 
 [project.scripts]
 motherlode = "motherlode.cli:main"

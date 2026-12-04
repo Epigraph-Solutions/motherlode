@@ -166,9 +166,6 @@ def solve(path, out=None):
     crude = settings["precision"] == "crude"
 
     event("stage", name="Starting the solver")
-    import jaddle.jaddle_linear as jl
-    import jaddle.jaddle_optimisers as jo
-    import jax
     from scipy.optimize import linprog
 
     from motherlode import bz
@@ -177,7 +174,11 @@ def solve(path, out=None):
     from motherlode import journeys, minelib, pit_limit
     from motherlode import rounding_network
 
-    jo.configure_jax("float32" if crude else "float64")
+    # Jaddle solves the master only on a graphics card, so it isn't loaded for the processor.
+    if settings["master"] != "cpu" and bz.has_jaddle():
+        import jaddle.jaddle_optimisers as jo
+
+        jo.configure_jax("float32" if crude else "float64")
     tol = 1e-3 if crude else 1e-7
     tolerance = dict(primal_feasibility_tolerance=tol, dual_feasibility_tolerance=tol, dual_gap_tolerance=tol)
     gap_tolerance = 1e-3 if crude else 1e-5
@@ -196,8 +197,8 @@ def solve(path, out=None):
     except ValueError as error:
         raise SystemExit(f"The master problem can't be run there: {error}.\n"
                          "Set the master solver to Automatic or Processor instead.")
-    where = "processor" if (device or jax.devices()[0]).platform == "cpu" else "graphics card"
-    print(f"Master solver: Jaddle on the {where}, racing HiGHS on the processor")
+    print("Master solver: HiGHS on the processor" if device is None else
+          "Master solver: Jaddle on the graphics card, racing HiGHS on the processor")
     tolerance["device"] = device
 
     folder = paths.minelib_data() / pit.name
@@ -383,8 +384,7 @@ def solve(path, out=None):
         pricing.close()
     elif round_schedule is not None:
         pricing.close()
-        jl._solve_programs.cache_clear()
-        jax.clear_caches()
+        bz.free_jaddle()
         gc.collect()
         schedule = round_schedule(lp, res, upper)
         z_s = rounding_network.schedule_to_lp(lp, schedule.period, schedule.split)
