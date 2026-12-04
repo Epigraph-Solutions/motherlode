@@ -1,7 +1,7 @@
 """A local web page for drawing, checking and solving problems for
 ``bz_network.py``.
 
-    motherlode [--port 8765] [--no-browser] [--home FOLDER]
+    motherlode [--port 8765] [--tab | --no-browser] [--home FOLDER]
 
 Serves the page in ``pages/studio/`` on this machine only. Problems are saved as
 ``problems/<name>.json`` (see ``network_spec.py`` for what is in them) and
@@ -13,6 +13,7 @@ it can be stopped, and a crash in it doesn't take the page down.
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -386,7 +387,44 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def serve(port=8765, browser=True):
+def app_browser():
+    """A browser that can show a page in a window of its own (``--app``): one
+    built on Chromium. None if there is none."""
+    for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
+                 "microsoft-edge", "brave-browser", "chrome", "msedge"):
+        found = shutil.which(name)
+        if found:
+            return found
+    # Windows and macOS don't put them on the PATH.
+    if sys.platform == "darwin":
+        places = [f"/Applications/{n}.app/Contents/MacOS/{n}"
+                  for n in ("Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser")]
+    elif sys.platform == "win32":
+        roots = [os.environ.get(v) for v in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+        places = [os.path.join(root, *p) for root in roots if root
+                  for p in (("Google", "Chrome", "Application", "chrome.exe"),
+                            ("Microsoft", "Edge", "Application", "msedge.exe"))]
+    else:
+        places = []
+    return next((p for p in places if os.path.isfile(p)), None)
+
+
+def open_page(url, tab=False):
+    """Show the page in a window without tabs or an address bar if a browser
+    here can, else (or with ``tab``) in a tab of the usual browser."""
+    browser = None if tab else app_browser()
+    if browser:
+        try:
+            # In its own session, so Ctrl+C here leaves the browser running.
+            subprocess.Popen([browser, f"--app={url}"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return
+        except OSError:
+            pass
+    webbrowser.open(url)
+
+
+def serve(port=8765, browser=True, tab=False):
     """Serve the studio until Ctrl+C."""
     paths.minelib_data().mkdir(parents=True, exist_ok=True)
     server = Server(("127.0.0.1", port), Handler)
@@ -394,7 +432,7 @@ def serve(port=8765, browser=True):
     print(f"Motherlode: {url}  (Ctrl+C to quit)")
     print(f"Mines, problems and results are in {paths.home()}")
     if browser:
-        threading.Timer(0.3, webbrowser.open, (url,)).start()
+        threading.Timer(0.3, open_page, (url, tab)).start()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         server.serve_forever()

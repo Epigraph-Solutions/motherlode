@@ -53,7 +53,7 @@ You can also put the unzipped files in that folder yourself and reload the page.
 ## Use
 
 ```
-.venv/bin/motherlode                       # open the page in your browser
+.venv/bin/motherlode                       # open Motherlode in its own window (--tab: in a browser tab)
 .venv/bin/motherlode solve problem.json    # solve a saved problem
 ```
 

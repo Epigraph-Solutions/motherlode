@@ -35,8 +35,9 @@ def main():
     home.add_argument("--home", metavar="FOLDER", help="the folder with data/minelib, problems and runs (default: "
                       "this folder if it has data/minelib, else ~/motherlode)")
     commands = parser.add_subparsers(dest="command", metavar="command")
-    studio = commands.add_parser("studio", parents=[home], help="open Motherlode in the browser (the default)")
+    studio = commands.add_parser("studio", parents=[home], help="open Motherlode in a window of its own (the default)")
     studio.add_argument("--port", type=int, default=8765)
+    studio.add_argument("--tab", action="store_true", help="open the page in a browser tab, not a window of its own")
     studio.add_argument("--no-browser", action="store_true", help="don't open the page")
     solve = commands.add_parser("solve", parents=[home], help="solve a problem file")
     solve.add_argument("problem")
@@ -54,7 +55,7 @@ def main():
     else:
         from motherlode import network_studio
 
-        network_studio.serve(args.port, not args.no_browser)
+        network_studio.serve(args.port, not args.no_browser, args.tab)
 
 
 if __name__ == "__main__":
