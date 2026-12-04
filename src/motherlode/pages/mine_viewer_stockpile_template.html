@@ -364,7 +364,7 @@ const mostOf = new Int32Array(N).fill(-1), takesOf = new Int32Array(N);
 if (JOURNEYS) D.dug_blocks.forEach((b, s) => { mostOf[b] = JOURNEYS.most[s]; takesOf[b] = JOURNEYS.takes[s]; });
 const journeyColour = (n) => css(n < JOURNEYS.shown.length ? `--journey-${n}` : "--journey-other");
 
-let time = 0, mode = "rock", colourMode = JOURNEYS ? "journey" : "destination", playing = false;
+let time = 0, mode = "rock", colourMode = D.preview ? "grade" : JOURNEYS ? "journey" : "destination", playing = false;
 let picked = null;  // the journey whose blocks are picked out
 
 function colourOf(b) {
@@ -906,16 +906,21 @@ function resize() {
 }
 window.addEventListener("resize", resize);
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-  renderer.setClearColor(css("--bg")); recolour(); updateLegend(); updateJourneys(); buildStock();
+  renderer.setClearColor(css("--bg")); recolour(); updateLegend(); updateJourneys(); if (!D.preview) buildStock();
 });
 
 renderer.setClearColor(css("--bg"));
 resize();
 recolour();
-buildStock();
+if (!D.preview) buildStock();
 update(true);
 updateLegend();
 updateJourneys();
+if (D.preview) {  // the pit before any solve: nothing to play back, only grades
+  $("controls").style.display = "none";
+  document.querySelector("#info .stats").style.display = "none";
+  document.querySelector("#info .sub").textContent = `${fmt(N)} blocks, before any solve. Drag to orbit, scroll to zoom.`;
+}
 // ?t=2.5 opens the page at that time (in periods).
 const startTime = parseFloat(new URLSearchParams(location.search).get("t"));
 if (Number.isFinite(startTime)) setTime(startTime);

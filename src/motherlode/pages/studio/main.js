@@ -223,6 +223,10 @@ $("#bTheme").onclick = () => {
 $("#status").onclick = () => { select(null); if (hidden("right")) showPanels({ right: true }); };
 $("#bTidy").onclick = () => { mutate(() => tidy(spec)); fit(); };
 $("#bFit").onclick = fit;
+$("#bMine").onclick = () => {
+  const p = spec.pit;
+  window.open("/mine" + query({ instance: p.instance, fields: JSON.stringify(p.fields || []), grade: p.grade || "", label: p.grade_label || "" }), "_blank", "noopener");
+};
 // The side panels: each has a flap beside it.
 const hidden = (side) => document.body.classList.contains("no" + side);
 function showPanels(change) {

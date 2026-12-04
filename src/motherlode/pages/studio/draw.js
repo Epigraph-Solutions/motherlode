@@ -285,7 +285,7 @@ function drawEdge(e, top, lit) {
   const colour = colourOf(e), flow = e.now != null, none = flow && Math.abs(e.now) < 1e-3;
   const w = !flow ? 2 : none ? 1.3 : 1.4 + 9 * Math.min(1, Math.max(0, e.now / top));
   const cls = ["edge", e.type !== "dig" && same(sel, e.pick) && "sel", e.opt && builtShare(e.opt) < 0.999 && "dash", none && "none", lit && "dim"].filter(Boolean).join(" ");
-  const g = s("g", { class: cls, style: `--c:var(--${colour})`, onclick: () => select(e.pick) }, titled(`${e.a.item.name || "Pit"} → ${e.b.item.name}`));
+  const g = s("g", { class: cls, style: `--c:var(--${colour})`, onclick: (ev) => clicked(ev, e.pick) }, titled(`${e.a.item.name || "Pit"} → ${e.b.item.name}`));
   for (const c of [e.trunk, e.curve]) {
     if (!c) continue;
     g.append(s("path", { class: "hit", d: toPath(c) }), s("path", { class: "line", d: toPath(c), style: `stroke-width:${w}px`, "marker-end": c === e.curve ? `url(#a-${colour})` : null }));
@@ -486,6 +486,13 @@ svg.addEventListener("pointerdown", (e) => {
 // The last thing clicked, to tell a double click: the drawing is redrawn after
 // the first click, so the browser's own dblclick can't be relied on.
 let lastClick = null;
+// A click on a node or line selects it, and a second one opens the right panel.
+function clicked(e, target) {
+  const key = JSON.stringify(target), twice = lastClick?.key === key && e.timeStamp - lastClick.time < 400;
+  lastClick = twice ? null : { key, time: e.timeStamp };
+  select(target);
+  if (twice && hidden("right")) showPanels({ right: true });
+}
 function startDrag(e, nodes, target) {
   if (e.button) return;
   e.stopPropagation();
@@ -501,10 +508,7 @@ function startDrag(e, nodes, target) {
     draw();
   }, () => {
     if (!moved) {
-      const key = target.kind + "/" + target.id, twice = lastClick?.key === key && e.timeStamp - lastClick.time < 400;
-      lastClick = twice ? null : { key, time: e.timeStamp };
-      select(target);
-      if (twice && hidden("right")) showPanels({ right: true });
+      clicked(e, target);
     } else if (JSON.stringify(spec) !== before) { remember(before); changed(false); }
   });
 }

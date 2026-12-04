@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from motherlode import add_pit
+from motherlode import mine_view
 from motherlode import network_spec as ns
 from motherlode import paths
 
@@ -194,6 +195,8 @@ class Handler(BaseHTTPRequestHandler):
                 routes[path](args())
             elif self.command == "GET" and path.startswith("/studio/"):
                 self.page_file(path)
+            elif self.command == "GET" and path == "/mine":
+                self.mine({k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
             elif self.command == "GET" and path.startswith("/runs/"):
                 self.run_file(unquote(path))
             else:
@@ -255,6 +258,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def instances(self, _):
         self.send(dict(instances=ns.list_instances(), functions=ns.FUNCTIONS, data=str(paths.minelib_data())))
+
+    def mine(self, q):
+        """The 3D view of a pit as it is, before any solve: ``instance``, and
+        the problem's block ``fields``, ``grade`` formula and its ``label``."""
+        pit = load_pit(q.get("instance"))
+        page = mine_view.page(pit, json.loads(q.get("fields") or "[]"), q.get("grade"), q.get("label"))
+        self.send(page.encode(), kind="text/html; charset=utf-8")
 
     def instance(self, q):
         self.send(ns.describe_pit(load_pit(q.get("name"))))
