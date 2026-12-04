@@ -16,7 +16,11 @@ function renderLeft() {
   const add = (name, ic, title, f) => h("button", { title, onclick: () => {
     const [x, y] = viewCenter();
     let pick;
-    mutate(() => { pick = f(x - 60, y - 40); });
+    mutate(() => { pick = f(x - 60, y - 40); if (pick) placeNew(pick); });
+    // Zoom out if it landed out of sight.
+    const n = pick && nodeOf(pick.kind, pick.id), b = svg.getBoundingClientRect();
+    if (n && (n.x * view.k + view.x < 0 || (n.x + n.w) * view.k + view.x > b.width || n.y * view.k + view.y < 0 || (n.y + n.h) * view.k + view.y > b.height)) fit();
+    fit();
     select(pick);
   } }, icon(ic), name);
   const plus = (title, f) => h("button", { class: "btn small", title, "aria-label": title, onclick: () => { let pick; mutate(() => { pick = f(); }); if (pick) select(pick); } }, "+");

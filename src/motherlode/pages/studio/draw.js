@@ -120,6 +120,26 @@ function boxes() {
   }
   return out;
 }
+// Put a new node where Tidy up would, or as near there as it fits, and leave
+// every other node where it is.
+function placeNew({ kind, id }) {
+  const ideal = clone(spec);
+  tidy(ideal);
+  const { x, y } = ideal[kind].find((i) => i.id === id), me = nodeOf(kind, id);
+  // A node and the captions under it.
+  const room = (n) => ({ x0: n.x, y0: n.y - 40, x1: n.x + n.w, y1: n.y + n.h + (n.kind === "pit" ? 110 : n.heap ? 85 : 50) });
+  const taken = [...allNodes().filter((n) => n.kind !== kind || n.id !== id).map(room), ...boxes().filter((b) => !b.mine.has(kind + id))];
+  const free = ([nx, ny]) => {
+    const a = room({ ...me, x: nx, y: ny });
+    return !taken.some((b) => a.x0 < b.x1 + 20 && a.x1 > b.x0 - 20 && a.y0 < b.y1 && a.y1 > b.y0);
+  };
+  // Moving up or down is preferred to leaving the column.
+  const spots = [];
+  for (let i = -8; i <= 8; i++) for (let j = -100; j <= 100; j++) spots.push([x + i * 60, y + j * 20]);
+  const far = ([nx, ny]) => Math.hypot((nx - x) * 3, ny - y);
+  const [nx, ny] = spots.sort((a, b) => far(a) - far(b)).find(free) || [x, y];
+  Object.assign(me.item, { x: Math.round(nx), y: Math.round(ny) });
+}
 // Arrange a problem in columns, plants together, each node near what feeds it.
 function tidy(p) {
   const plant = (i) => p.resources.find((r) => r.box && r.id in i.use);
