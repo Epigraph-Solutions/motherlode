@@ -228,7 +228,6 @@ const hidden = (side) => document.body.classList.contains("no" + side);
 function showPanels(change) {
   for (const [side, show] of Object.entries(change)) {
     document.body.classList.toggle("no" + side, !show);
-    store.set("studio-" + side, show ? "" : "hidden");
   }
   for (const [side, b, open, shut] of [["left", $("#bLeft"), "‹", "›"], ["right", $("#bRight"), "›", "‹"]]) {
     const text = `${hidden(side) ? "Show" : "Hide"} the ${side} panel`;
@@ -242,7 +241,8 @@ function showPanels(change) {
 }
 $("#bLeft").onclick = () => showPanels({ left: hidden("left") });
 $("#bRight").onclick = () => showPanels({ right: hidden("right") });
-showPanels({ left: store.get("studio-left") !== "hidden", right: store.get("studio-right") !== "hidden" });
+// The page opens in focus: both start hidden, and the results closed.
+showPanels({ left: false, right: false });
 // Focus minimizes the side panels and the results, and pressing it again
 // brings back what was there. Each can still be opened by itself meanwhile.
 function drawerOpen() { return !$("#drawer").classList.contains("closed"); }
