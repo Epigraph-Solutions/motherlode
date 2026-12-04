@@ -75,6 +75,10 @@ def solve(problem):
     )
 
 
-if __name__ == "__main__":
+def main():
     result = solve(pickle.load(sys.stdin.buffer))
     sys.stdout.buffer.write(pickle.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

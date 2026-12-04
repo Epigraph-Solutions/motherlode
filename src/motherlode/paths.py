@@ -52,5 +52,9 @@ def cache():
 
 def module_command(name, *args):
     """The command that runs a module of this package in its own process.
-    ``-P`` keeps the current folder's files from being imported by mistake."""
+    ``-P`` keeps the current folder's files from being imported by mistake.
+    A Nuitka build has no interpreter to ask, so it runs itself again with
+    ``--run-module`` (see ``cli.main``)."""
+    if "__compiled__" in globals():  # set by Nuitka
+        return [os.path.realpath("/proc/self/exe"), "--run-module", name, *map(str, args)]
     return [sys.executable, "-P", "-m", f"motherlode.{name}", *map(str, args)]

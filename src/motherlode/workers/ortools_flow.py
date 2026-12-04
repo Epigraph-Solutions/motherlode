@@ -51,5 +51,9 @@ def serve(conn):
             return
 
 
-if __name__ == "__main__":
+def main():
     serve(Connection(int(sys.argv[1])))
+
+
+if __name__ == "__main__":
+    main()

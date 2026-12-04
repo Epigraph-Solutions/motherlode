@@ -5,6 +5,7 @@
 """
 
 import argparse
+import importlib
 import os
 import sys
 from pathlib import Path
@@ -12,7 +13,21 @@ from pathlib import Path
 from motherlode import __version__, paths
 
 
+# The modules that ``paths.module_command`` runs. Each has a ``main()`` that
+# reads ``sys.argv``.
+HELPERS = ("network_solve", "workers.mip_worker", "workers.ortools_flow", "workers.topo_worker")
+
+
+def run_helper(name, args):
+    if name not in HELPERS:
+        sys.exit(f"motherlode: no helper module {name!r}")
+    sys.argv = [f"motherlode.{name}", *args]
+    importlib.import_module(f"motherlode.{name}").main()
+
+
 def main():
+    if sys.argv[1:2] == ["--run-module"]:  # a helper process of a Nuitka build
+        return run_helper(sys.argv[2], sys.argv[3:])
     parser = argparse.ArgumentParser(
         prog="motherlode", description="Draw, check and solve mine scheduling problems.")
     parser.add_argument("--version", action="version", version=__version__)

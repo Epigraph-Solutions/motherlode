@@ -16,9 +16,13 @@ import numpy as np
 
 from motherlode import rounding
 
-if __name__ == "__main__":
+def main():
     job = rounding.load_job(sys.argv[1])
     seeds = [int(s) for s in sys.argv[2:]]
     levels = np.split(job["shared"]["block_arcs"], job["cuts"])
     best = rounding.random_restarts(job["specs"], job["shared"], levels, seeds)
     sys.stdout.buffer.write(pickle.dumps(best))
+
+
+if __name__ == "__main__":
+    main()
