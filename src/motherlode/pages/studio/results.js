@@ -314,7 +314,7 @@ function renderDrawer() {
     stages.length > 0 && h("div", { class: "seg" }, stages.map((k) => h("button", { "aria-pressed": String(result.stage === k), onclick: () => { result.stage = k; result.show = true; refreshResults(); } }, STAGE[k]))),
     result?.stale && result.show && h("span", { class: "stale" }, "The problem has changed since this run"),
     h("span", { class: "grow" }),
-    page && h("a", { class: "btn small", href: page, target: "_blank", rel: "noopener", onclick: (e) => { if (appWindows) { e.preventDefault(); openWindow(page); } } }, "3D view"),
+    page && h("a", { class: "btn small", href: page, target: "_blank", rel: "noopener", onclick: (e) => { if (appWindows) { e.preventDefault(); openWindow(page); } } }, "3D Plan"),
     stages.length > 0 && h("button", { class: "btn small", onclick: () => { result.show = !result.show; refreshResults(); } }, result.show ? "Hide flows" : "Show flows"),
   ].filter(Boolean));
   timeline();

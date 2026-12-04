@@ -151,10 +151,13 @@
   th, td { text-align: right; padding: 2px 4px; border-bottom: 1px solid var(--grid); }
   th { color: var(--muted); font-weight: 500; }
   th:first-child, td:first-child { text-align: left; }
-  #controls {
+  #controls, #mineTools {
     left: 16px; right: 16px; bottom: 16px;
     display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
   }
+  #mineTools { display: none; }
+  #mineTools input[type=range] { width: 110px; accent-color: var(--accent); }
+  #mineTools output { min-width: 34px; color: var(--text); font-variant-numeric: tabular-nums; }
   #controls input[type=range] { flex: 1 1 240px; accent-color: var(--accent); }
   button, select {
     font: inherit; color: var(--text); background: transparent;
@@ -231,6 +234,23 @@
       <option value="period">average period dug</option>
     </select>
   </label>
+</div>
+
+<div id="mineTools" class="panel" role="toolbar" aria-label="What of the pit to show">
+  <button id="mineInfo" aria-pressed="false" title="Hide or show the information panel (i)">Hide info</button>
+  <label>Colour
+    <select id="mineColour">
+      <option value="grade">grade</option>
+      <option value="depth">depth</option>
+    </select>
+  </label>
+  <label><input id="mineWaste" type="checkbox" checked> Waste</label>
+  <label title="Hide blocks below this grade">Cut-off <input id="mineCut" type="range"><output id="mineCutText"></output></label>
+  <label title="Take benches off the top">Benches off <input id="mineTop" type="range"><output id="mineTopText"></output></label>
+  <label title="Cut the pit open from one side">Slice east <input id="mineEast" type="range"><output id="mineEastText"></output></label>
+  <label title="Cut the pit open from another side">Slice north <input id="mineNorth" type="range"><output id="mineNorthText"></output></label>
+  <button id="mineTopView" title="Look straight down">Top view</button>
+  <button id="mineReset" title="Show every block from where the view started">Reset</button>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
@@ -367,7 +387,12 @@ const journeyColour = (n) => css(n < JOURNEYS.shown.length ? `--journey-${n}` : 
 let time = 0, mode = "rock", colourMode = D.preview ? "grade" : JOURNEYS ? "journey" : "destination", playing = false;
 let picked = null;  // the journey whose blocks are picked out
 
+// What the toolbar of the pit before any solve leaves in.
+const shownPart = { waste: true, cut: 0, top: 0, east: 0, north: 0 };
+const isShown = (b) => (D.ore[b] ? D.grade[b] >= shownPart.cut : shownPart.waste && shownPart.cut <= 0)
+  && D.k[b] >= shownPart.top && D.i[b] < D.nx - shownPart.east && D.j[b] < D.ny - shownPart.north;
 function colourOf(b) {
+  if (colourMode === "depth") return ramp(PLASMA, D.nz > 1 ? D.k[b] / (D.nz - 1) : 0);
   if (colourMode === "journey") {
     if (mostOf[b] < 0) return new THREE.Color(css("--waste"));
     if (picked !== null) return new THREE.Color(takesOf[b] >> picked & 1 ? journeyColour(picked) : css("--pad"));
@@ -384,6 +409,7 @@ function colourOf(b) {
   return D.ore[b] ? ramp(VIRIDIS, D.grade[b] / gradeMax) : new THREE.Color(css("--waste"));
 }
 function place(b, height) {
+  if (D.preview && !isShown(b)) height = 0;
   // Rock left: the bottom `height` of the block. Dug material: the top `height`.
   const x = D.i[b] - D.nx / 2 + 0.5, z = D.j[b] - D.ny / 2 + 0.5;
   const bottom = -D.k[b] - 1 + (1 - BLOCK_H) / 2;
@@ -456,6 +482,10 @@ function updateLegend() {
       sw += `<span class="swatch"><i style="background:${destColour(e)}"></i>${destName(e)}</span>`;
     }
     L.innerHTML = `Path taken by most of the block<br>${sw}${waste}`;
+  } else if (colourMode === "depth") {
+    const stops = PLASMA.map((c) => `rgb(${c})`).join(",");
+    L.innerHTML = `Bench, from the top<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
+      <div class="ticks"><span>1</span><span>${D.nz}</span></div>`;
   } else if (colourMode === "grade") {
     const stops = VIRIDIS.map((c) => `rgb(${c})`).join(",");
     L.innerHTML = `${labels.grade || "Ore grade (%)"}<div class="bar" style="background:linear-gradient(90deg,${stops})"></div>
@@ -919,7 +949,42 @@ updateJourneys();
 if (D.preview) {  // the pit before any solve: nothing to play back, only grades
   $("controls").style.display = "none";
   document.querySelector("#info .stats").style.display = "none";
-  document.querySelector("#info .sub").textContent = `${fmt(N)} blocks, before any solve. Drag to orbit, scroll to zoom.`;
+  const tell = () => {
+    const n = D.i.reduce((s, _, b) => s + isShown(b), 0);
+    document.querySelector("#info .sub").textContent = `${n < N ? `${fmt(n)} of ${fmt(N)}` : fmt(N)} blocks, before any solve. Drag to orbit, scroll to zoom.`;
+  };
+  const sliders = [["mineCut", "cut", Math.max(gradeMax, 0), gradeMax / 200 || 1, (v) => (v ? fmt(v, 2) : "none")],
+    ["mineTop", "top", D.nz - 1, 1, fmt], ["mineEast", "east", D.nx - 1, 1, fmt], ["mineNorth", "north", D.ny - 1, 1, fmt]];
+  const show = () => { update(true); tell(); };
+  for (const [id, key, max, step, text] of sliders) {
+    const input = $(id);
+    Object.assign(input, { min: 0, max, step, value: 0 });
+    $(id + "Text").textContent = text(0);
+    input.oninput = () => { shownPart[key] = +input.value; $(id + "Text").textContent = text(+input.value); show(); };
+  }
+  $("mineWaste").onchange = (e) => { shownPart.waste = e.target.checked; show(); };
+  $("mineColour").onchange = (e) => setColourMode(e.target.value);
+  const home = [camera.position.clone(), controls.target.clone()];
+  const look = (position, target) => { camera.position.copy(position); controls.target.copy(target); controls.update(); };
+  $("mineTopView").onclick = () => look(new THREE.Vector3(0, span * 1.9, 0.001), new THREE.Vector3(0, -D.nz / 2, 0));
+  $("mineReset").onclick = () => {
+    for (const [id, key, , , text] of sliders) { $(id).value = shownPart[key] = 0; $(id + "Text").textContent = text(0); }
+    $("mineWaste").checked = shownPart.waste = true;
+    $("mineColour").value = "grade";
+    setColourMode("grade");
+    look(...home);
+    show();
+  };
+  const infoText = () => {
+    const off = $("info").classList.contains("hidden");
+    $("mineInfo").textContent = `${off ? "Show" : "Hide"} info`;
+    $("mineInfo").setAttribute("aria-pressed", String(off));
+  };
+  $("mineInfo").onclick = () => { togglePanel("info"); infoText(); };
+  addEventListener("keydown", infoText);  // after the "i" key has done its work
+  $("mineTools").style.display = "flex";
+  infoText();
+  tell();
 }
 // ?t=2.5 opens the page at that time (in periods).
 const startTime = parseFloat(new URLSearchParams(location.search).get("t"));

@@ -77,9 +77,9 @@ from 2,140,342 blocks to 180,749.
 Minimums, grade targets and ratios can make a losing block useful, so any block
 that could help with one stays, with everything above it. The Summary tab says
 how many stay. To plan with every block, untick **Leave out blocks that can
-never pay**. The 3D view shows only the blocks planned with.
+never pay**. The 3D Plan view shows only the blocks planned with.
 
-The 3D view's info panel lists the five journeys that take the most rock, step by
+The 3D Plan view's info panel lists the five journeys that take the most rock, step by
 step from the pit to where it ends up.
 
 ## Processing that changes tonnes and grade
