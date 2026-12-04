@@ -220,7 +220,7 @@ $("#bTheme").onclick = () => {
   document.documentElement.dataset.theme = next;
   store.set("studio-theme", next);
 };
-$("#status").onclick = () => { setFull(false); select(null); if (hidden("right")) showPanels({ right: true }); };
+$("#status").onclick = () => { select(null); if (hidden("right")) showPanels({ right: true }); };
 $("#bTidy").onclick = () => { mutate(() => tidy(spec)); fit(); };
 $("#bFit").onclick = fit;
 // The side panels: each has a flap beside it.
@@ -237,25 +237,28 @@ function showPanels(change) {
     b.setAttribute("aria-label", text);
     b.setAttribute("aria-expanded", String(!hidden(side)));
   }
+  syncFocus();
   if (spec) fit();
 }
 $("#bLeft").onclick = () => showPanels({ left: hidden("left") });
 $("#bRight").onclick = () => showPanels({ right: hidden("right") });
 showPanels({ left: store.get("studio-left") !== "hidden", right: store.get("studio-right") !== "hidden" });
-// Fullscreen hides every panel, the results too, and leaving it brings back
-// what was there. It still does that where the browser won't fill the screen.
-const isFull = () => document.body.classList.contains("full");
-function setFull(on) {
-  if (on === isFull()) return;
-  document.body.classList.toggle("full", on);
-  $("#bFull").setAttribute("aria-pressed", String(on));
-  if (on) document.documentElement.requestFullscreen?.().catch(() => {});
-  else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  if (spec) fit();
+// Focus minimizes the side panels and the results, and pressing it again
+// brings back what was there. Each can still be opened by itself meanwhile.
+function drawerOpen() { return !$("#drawer").classList.contains("closed"); }
+function isFocused() { return hidden("left") && hidden("right") && !drawerOpen(); }
+let beforeFocus = { left: true, right: true, drawer: false };
+function syncFocus() { $("#bFocus").setAttribute("aria-pressed", String(isFocused())); }
+function setFocus(on) {
+  if (on === isFocused()) return;
+  if (on) beforeFocus = { left: !hidden("left"), right: !hidden("right"), drawer: drawerOpen() };
+  const { left, right, drawer } = on ? { left: false, right: false, drawer: false } : beforeFocus;
+  openDrawer(drawer);
+  renderDrawer();
+  showPanels({ left, right });
 }
-$("#bFull").onclick = () => setFull(!isFull());
-// The browser's own way out (Escape) leaves it too.
-document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) setFull(false); });
+$("#bFocus").onclick = () => setFocus(!isFocused());
+syncFocus();
 const zoomMiddle = (f) => { const b = svg.getBoundingClientRect(); zoom(f, b.width / 2, b.height / 2); };
 $("#bIn").onclick = () => zoomMiddle(1.2);
 $("#bOut").onclick = () => zoomMiddle(1 / 1.2);
@@ -271,7 +274,7 @@ addEventListener("keydown", (e) => {
   else if (mod && k === "y") run(redo);
   else if (mod && k === "d") run(() => duplicate(sel));
   else if ((k === "delete" || k === "backspace") && sel) run(() => removeItem(sel));
-  else if (k === "escape") { if (isFull()) setFull(false); else select(null); }
+  else if (k === "escape") { if (isFocused()) setFocus(false); else select(null); }
 });
 addEventListener("resize", debounce(() => spec && fit(), 150));
 

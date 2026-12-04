@@ -158,6 +158,7 @@ function play() {
 function openDrawer(open) {
   const d = $("#drawer"), was = !d.classList.contains("closed");
   d.classList.toggle("closed", !open);
+  syncFocus();
   if (was !== open) requestAnimationFrame(() => spec && fit());
 }
 // The height of the open drawer's contents: what was asked for, as far as it

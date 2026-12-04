@@ -463,6 +463,9 @@ svg.addEventListener("pointerdown", (e) => {
     if (moved) { view.x = ev.clientX - x; view.y = ev.clientY - y; setView(); }
   }, () => { svg.classList.remove("panning"); if (!moved) select(null); });
 });
+// The last thing clicked, to tell a double click: the drawing is redrawn after
+// the first click, so the browser's own dblclick can't be relied on.
+let lastClick = null;
 function startDrag(e, nodes, target) {
   if (e.button) return;
   e.stopPropagation();
@@ -477,8 +480,12 @@ function startDrag(e, nodes, target) {
     for (const [item, ix, iy] of start) { item.x = Math.round((ix + x - x0) / 5) * 5; item.y = Math.round((iy + y - y0) / 5) * 5; }
     draw();
   }, () => {
-    if (!moved) select(target);
-    else if (JSON.stringify(spec) !== before) { remember(before); changed(false); }
+    if (!moved) {
+      const key = target.kind + "/" + target.id, twice = lastClick?.key === key && e.timeStamp - lastClick.time < 400;
+      lastClick = twice ? null : { key, time: e.timeStamp };
+      select(target);
+      if (twice && hidden("right")) showPanels({ right: true });
+    } else if (JSON.stringify(spec) !== before) { remember(before); changed(false); }
   });
 }
 function startLink(e, n) {
