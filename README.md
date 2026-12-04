@@ -140,10 +140,9 @@ In `src/motherlode`:
 
 ## Build a standalone program
 
-`scripts/build_standalone.sh` compiles the processor version with Nuitka into
-`build/nuitka/motherlode.dist`, which runs without Python:
-`build/nuitka/motherlode.dist/motherlode.bin`. The top of the script says what it
-needs.
+`scripts/build_standalone.sh` compiles the processor version with Nuitka into one
+executable, `build/motherlode`, which runs without Python. The top of the script
+says what it needs.
 
 ## Work on it
 
