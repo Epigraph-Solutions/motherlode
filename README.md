@@ -138,6 +138,13 @@ In `src/motherlode`:
 | `closure_gpu.cu` | the GPU pit solver |
 | `workers/` | jobs that run as separate programs |
 
+## Build a standalone program
+
+`scripts/build_standalone.sh` compiles the processor version with Nuitka into
+`build/nuitka/motherlode.dist`, which runs without Python:
+`build/nuitka/motherlode.dist/motherlode.bin`. The top of the script says what it
+needs.
+
 ## Work on it
 
 ```
