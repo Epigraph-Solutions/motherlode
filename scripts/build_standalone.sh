@@ -33,6 +33,23 @@ build/venv/bin/pip install -q . nuitka patchelf zstandard
 # Each build unpacks into its own folder, so a new build never runs old files.
 STAMP="$(PYTHONPATH=src build/venv/bin/python -c 'import motherlode; print(motherlode.__version__)')-$(date +%Y%m%d%H%M%S)"
 
+# Nuitka puts OR-Tools' libraries in the program twice: in ortools/.libs, where
+# OR-Tools looks for them, and again at the top, which is left out here. They are
+# named one by one, as other packages have libraries with names much like them.
+# libbz2 and libz stay: Python needs them at the top too.
+SKIP=()
+OR_LIBS=$(build/venv/bin/python -c 'import os, ortools; print(os.path.join(os.path.dirname(ortools.__file__), ".libs"))')
+for lib in "$OR_LIBS"/lib*; do
+    case ${lib##*/} in
+        libbz2.* | libz.*) ;;
+        *) SKIP+=("--noinclude-dlls=${lib##*/}") ;;
+    esac
+done
+# SciPy's larger parts that are never used.
+for part in stats integrate interpolate ndimage; do
+    SKIP+=("--nofollow-import-to=scipy.$part")
+done
+
 # Nuitka can't call the executable "motherlode" while it builds: the folder with
 # the package's data files has that name. It is renamed afterwards.
 PATH="$PWD/build/venv/bin:$PATH" PYTHONPATH="$PWD/src" build/venv/bin/python -m nuitka \
@@ -41,6 +58,7 @@ PATH="$PWD/build/venv/bin:$PATH" PYTHONPATH="$PWD/src" build/venv/bin/python -m 
     --include-package=motherlode --include-package-data=motherlode \
     --nofollow-import-to=jax --nofollow-import-to=jaddle --nofollow-import-to=pandas \
     --nofollow-import-to=pytest --nofollow-import-to='*.tests' \
+    "${SKIP[@]}" \
     --output-dir=build/nuitka --output-filename=motherlode.bin \
     --jobs="$JOBS" --low-memory src/motherlode
 
