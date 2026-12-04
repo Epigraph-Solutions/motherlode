@@ -658,7 +658,7 @@ class PeriodPricing:
             # As many period copies as fit, solved together as one graph.
             fit = int(memory_fraction * gpu_free_memory() // gpu_memory(m, len(arcs)))
             if fit < 1:
-                raise MemoryError("GPU pricing: not enough GPU memory for one block graph")
+                raise MemoryError("GPU pit: not enough GPU memory for one block graph")
             copies = min(T, fit)
             offsets = (np.arange(copies, dtype=np.int64) * m)[:, None, None]
             union = (arcs[None].astype(np.int64) + offsets).reshape(-1, 2)
@@ -667,7 +667,7 @@ class PeriodPricing:
             self._copies = copies
             self._solvers, self._jaddle = [], None
             rounds = -(-T // copies)
-            solver_note = f"{copies} period copies on the GPU ({rounds} launch{'es' if rounds > 1 else ''} per pricing)"
+            solver_note = f"{copies} period copies on the GPU ({rounds} launch{'es' if rounds > 1 else ''} per pit solve)"
         elif solver == "jaddle":
             self._solvers, self._jaddle = [], MaxClosure(m, arcs, **(jaddle_options or {}))
             options = jaddle_options or {}
@@ -692,7 +692,7 @@ class PeriodPricing:
                 else "no exact solver"
             )
             log(
-                f"Period pricing: {m:,} blocks, {len(arcs):,} slope arcs, {solver_note}; "
+                f"Period pits: {m:,} blocks, {len(arcs):,} slope arcs, {solver_note}; "
                 f"{exact_note}  [{perf_counter() - start:.1f}s]"
             )
 
@@ -1292,7 +1292,7 @@ def run_bz(
     time."""
     exact = getattr(pricing, "exact", None) if exact_pricing else None
     log(
-        f"{'iter':>4} {'lower':>15} {'upper':>15} {'gap':>9} {'groups':>7} {'pricing':>8} {'master':>8}"
+        f"{'iter':>4} {'lower':>15} {'upper':>15} {'gap':>9} {'groups':>7} {'pit':>8} {'master':>8}"
     )
     start = perf_counter()
     race = {}
@@ -1328,7 +1328,7 @@ def run_bz(
             )
             break
         if new_part.max() == part.max():
-            log("The pricing schedule is already in the master's span: stopping.")
+            log("The pit schedule is already in the master's span: stopping.")
             break
         part = new_part
         start = perf_counter()

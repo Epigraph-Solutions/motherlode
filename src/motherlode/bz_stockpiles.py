@@ -472,7 +472,7 @@ def run_bz(
     ``u_upper`` (another right-hand side) without pricing again."""
     exact = getattr(pricing, "exact", None) if exact_pricing else None
     log(
-        f"{'iter':>4} {'lower':>15} {'upper':>15} {'gap':>9} {'groups':>7} {'pricing':>8} {'master':>8}"
+        f"{'iter':>4} {'lower':>15} {'upper':>15} {'gap':>9} {'groups':>7} {'pit':>8} {'master':>8}"
     )
     start = perf_counter()
     race = {}
@@ -511,7 +511,7 @@ def run_bz(
             )
             break
         if new_part.max() == part.max():
-            log("The pricing schedule is already in the master's span: stopping.")
+            log("The pit schedule is already in the master's span: stopping.")
             break
         part = new_part
         start = perf_counter()
@@ -878,7 +878,7 @@ if __name__ == "__main__":
     if args.crude:
         print(
             "Crude mode: float16, master tolerance 1e-3, BZ gap tolerance 1e-3, "
-            "no master crossover, per-period pricing only"
+            "no master crossover, per-period pits only"
         )
 
     instance = minelib.load(data, args.name, "pcpsp")
