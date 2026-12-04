@@ -220,10 +220,10 @@ $("#bTheme").onclick = () => {
   document.documentElement.dataset.theme = next;
   store.set("studio-theme", next);
 };
-$("#status").onclick = () => { select(null); if (hidden("right")) showPanels({ right: true }); };
+$("#status").onclick = () => { setFull(false); select(null); if (hidden("right")) showPanels({ right: true }); };
 $("#bTidy").onclick = () => { mutate(() => tidy(spec)); fit(); };
 $("#bFit").onclick = fit;
-// The side panels: each has a flap beside it, and Full width hides both.
+// The side panels: each has a flap beside it.
 const hidden = (side) => document.body.classList.contains("no" + side);
 function showPanels(change) {
   for (const [side, show] of Object.entries(change)) {
@@ -237,13 +237,25 @@ function showPanels(change) {
     b.setAttribute("aria-label", text);
     b.setAttribute("aria-expanded", String(!hidden(side)));
   }
-  $("#bWide").setAttribute("aria-pressed", String(hidden("left") && hidden("right")));
   if (spec) fit();
 }
 $("#bLeft").onclick = () => showPanels({ left: hidden("left") });
 $("#bRight").onclick = () => showPanels({ right: hidden("right") });
-$("#bWide").onclick = () => { const show = hidden("left") && hidden("right"); showPanels({ left: show, right: show }); };
 showPanels({ left: store.get("studio-left") !== "hidden", right: store.get("studio-right") !== "hidden" });
+// Fullscreen hides every panel, the results too, and leaving it brings back
+// what was there. It still does that where the browser won't fill the screen.
+const isFull = () => document.body.classList.contains("full");
+function setFull(on) {
+  if (on === isFull()) return;
+  document.body.classList.toggle("full", on);
+  $("#bFull").setAttribute("aria-pressed", String(on));
+  if (on) document.documentElement.requestFullscreen?.().catch(() => {});
+  else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (spec) fit();
+}
+$("#bFull").onclick = () => setFull(!isFull());
+// The browser's own way out (Escape) leaves it too.
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) setFull(false); });
 const zoomMiddle = (f) => { const b = svg.getBoundingClientRect(); zoom(f, b.width / 2, b.height / 2); };
 $("#bIn").onclick = () => zoomMiddle(1.2);
 $("#bOut").onclick = () => zoomMiddle(1 / 1.2);
@@ -259,7 +271,7 @@ addEventListener("keydown", (e) => {
   else if (mod && k === "y") run(redo);
   else if (mod && k === "d") run(() => duplicate(sel));
   else if ((k === "delete" || k === "backspace") && sel) run(() => removeItem(sel));
-  else if (k === "escape") select(null);
+  else if (k === "escape") { if (isFull()) setFull(false); else select(null); }
 });
 addEventListener("resize", debounce(() => spec && fit(), 150));
 
