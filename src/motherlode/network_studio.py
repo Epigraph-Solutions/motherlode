@@ -239,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
             return json.loads(self.rfile.read(length))
         self.handle_request({
             "/api/save": self.save, "/api/formula": self.formula, "/api/check": self.check,
-            "/api/solve": self.solve, "/api/stop": lambda b: (solver.stop(), self.send(solver.state())),
+            "/api/solve": self.solve, "/api/window": self.window, "/api/stop": lambda b: (solver.stop(), self.send(solver.state())),
             "/api/pit/add": self.pit_add, "/api/pit/cancel": lambda b: (add_pit.cancel(b.get("upload")), self.send({})),
         }, body)
 
@@ -257,7 +257,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send((STUDIO / name).read_bytes(), kind=kind if name.endswith(".png") else f"{kind}; charset=utf-8")
 
     def instances(self, _):
-        self.send(dict(instances=ns.list_instances(), functions=ns.FUNCTIONS, data=str(paths.minelib_data())))
+        self.send(dict(instances=ns.list_instances(), functions=ns.FUNCTIONS, data=str(paths.minelib_data()),
+                       windows=self.server.windows))
 
     def mine(self, q):
         """The 3D view of a pit as it is, before any solve: ``instance``, and
@@ -265,6 +266,14 @@ class Handler(BaseHTTPRequestHandler):
         pit = load_pit(q.get("instance"))
         page = mine_view.page(pit, json.loads(q.get("fields") or "[]"), q.get("grade"), q.get("label"))
         self.send(page.encode(), kind="text/html; charset=utf-8")
+
+    def window(self, b):
+        """Open one of the 3D views in a window of its own."""
+        path = str(b.get("path") or "")
+        if not self.server.windows or not path.startswith(("/mine?", "/runs/")):
+            raise Refused("Can't open that in a window")
+        open_page(f"http://127.0.0.1:{self.server.server_address[1]}{path}")
+        self.send({})
 
     def instance(self, q):
         self.send(ns.describe_pit(load_pit(q.get("name"))))
@@ -395,6 +404,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    windows = False  # whether pages open in windows of their own
 
 
 def app_browser():
@@ -438,6 +448,7 @@ def serve(port=8765, browser=True, tab=False):
     """Serve the studio until Ctrl+C."""
     paths.minelib_data().mkdir(parents=True, exist_ok=True)
     server = Server(("127.0.0.1", port), Handler)
+    server.windows = browser and not tab and app_browser() is not None
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     print(f"Motherlode: {url}  (Ctrl+C to quit)")
     print(f"Mines, problems and results are in {paths.home()}")

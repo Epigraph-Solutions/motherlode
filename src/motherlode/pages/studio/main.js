@@ -225,7 +225,9 @@ $("#bTidy").onclick = () => { mutate(() => tidy(spec)); fit(); };
 $("#bFit").onclick = fit;
 $("#bMine").onclick = () => {
   const p = spec.pit;
-  window.open("/mine" + query({ instance: p.instance, fields: JSON.stringify(p.fields || []), grade: p.grade || "", label: p.grade_label || "" }), "_blank", "noopener");
+  const path = "/mine" + query({ instance: p.instance, fields: JSON.stringify(p.fields || []), grade: p.grade || "", label: p.grade_label || "" });
+  if (appWindows) openWindow(path);
+  else window.open(path, "_blank", "noopener");
 };
 // The side panels: each has a flap beside it.
 const hidden = (side) => document.body.classList.contains("no" + side);
@@ -285,7 +287,7 @@ addEventListener("resize", debounce(() => spec && fit(), 150));
 // ---------------------------------------------------------------- start
 (async function start() {
   document.documentElement.dataset.theme = store.get("studio-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  try { ({ instances, functions, data: dataFolder } = await api("/api/instances")); } catch (e) { toast(e.message); return; }
+  try { ({ instances, functions, data: dataFolder, windows: appWindows } = await api("/api/instances")); } catch (e) { toast(e.message); return; }
   // Carry on with what was being edited, else the last saved problem, else a demo.
   let draft = null;
   try { draft = JSON.parse(store.get("studio-draft")); } catch { /* none */ }

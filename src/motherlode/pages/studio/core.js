@@ -34,6 +34,10 @@ async function api(path, body) {
   return data;
 }
 const query = (o) => "?" + new URLSearchParams(o);
+// Whether the server opens pages in windows without tabs or an address bar, as
+// it did this one. A page can't ask the browser for such a window itself.
+let appWindows = false;
+const openWindow = (path) => api("/api/window", { path }).catch((e) => toast(e.message));
 const store = {  // the browser's storage, which may be switched off
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* not kept */ } },
