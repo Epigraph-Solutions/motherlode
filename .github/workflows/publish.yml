@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Publishes Motherlode to PyPI when a GitHub release is published. The release's
+# tag must be "v" and the version in src/motherlode/__init__.py, such as v0.1.0.
+# PyPI trusts this workflow (trusted publishing), so no token is stored here; the
+# "pypi" environment holds each upload until it is approved.
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check the tag matches the package version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION=$(python -c 'import re; print(re.search(r"^__version__ = \"(.+)\"", open("src/motherlode/__init__.py").read(), re.M)[1])')
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::The release tag is $TAG, but the package version is $VERSION: the tag should be v$VERSION"
+            exit 1
+          fi
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write  # lets PyPI verify this workflow; no token is stored
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
