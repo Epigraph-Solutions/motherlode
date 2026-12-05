@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 # %% [markdown]
 # # BZ on a Real Mine: MineLib's newman1
 # MineLib (https://minelib.org) is the standard benchmark library for open-pit

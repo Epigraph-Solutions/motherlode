@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """The Bienstock–Zuckerberg (BZ) algorithm for open-pit mine scheduling LPs,
 for any precedence graph and any per-period resource limits.
 

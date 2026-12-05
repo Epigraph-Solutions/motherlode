@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 # %% [markdown]
 # # Open-Pit Mine Scheduling with the Bienstock–Zuckerberg Algorithm
 # An open-pit mine is modelled as a grid of blocks. Each block has a value

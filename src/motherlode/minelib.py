@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Readers for the MineLib open-pit mining library (https://minelib.org).
 
 An instance comes as three kinds of file:

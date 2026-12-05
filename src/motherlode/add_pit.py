@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Adding a pit to the home folder from MineLib files the page sends.
 
 The files of one upload go to ``data/minelib/.adding/<upload>/`` as

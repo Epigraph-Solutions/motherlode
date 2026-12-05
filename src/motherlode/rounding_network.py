@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Turn a BZ LP solution with a processing network into a block schedule.
 
 An extension of ``rounding.py`` and ``rounding_stockpiles.py`` (which it

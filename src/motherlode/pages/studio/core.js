@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+// SPDX-License-Identifier: AGPL-3.0-only
 "use strict";
 // Helpers, the problem being edited, and undo. The scripts share one scope,
 // loaded in order: core, draw, panels, results, main.

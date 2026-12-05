@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+// SPDX-License-Identifier: AGPL-3.0-only
 "use strict";
 // The left list, the top bar, and the right panel that edits what is selected.
 

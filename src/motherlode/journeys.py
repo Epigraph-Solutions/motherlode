@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Whole journeys of the rock in a solution, from the pit to the sinks.
 
 A journey is one way through the network: a path, then materials and steps in

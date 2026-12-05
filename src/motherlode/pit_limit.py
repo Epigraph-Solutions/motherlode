@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Which blocks could ever be worth digging: the ultimate pit, for a problem
 with a transportation network.
 

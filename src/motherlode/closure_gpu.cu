@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+// SPDX-License-Identifier: AGPL-3.0-only
 // Maximum-weight closure by lock-free parallel push-relabel on the GPU
 // (Hong's algorithm), on Picard's network. Loaded with ctypes by
 // bz.GPUMaxClosure; built by bz._load_closure_gpu with nvcc.

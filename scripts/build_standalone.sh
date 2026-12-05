@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build the CPU version of Motherlode as a single executable with Nuitka:
 #
 #     scripts/build_standalone.sh
 #     build/motherlode
 #
-# That one file is the whole program. It needs no Python, but likely needs a
+# That one file is the whole program. To give it to anyone, hand out
+# build/motherlode-<version>-linux-x86_64.tar.gz, which holds it together with
+# LICENSE and THIRD_PARTY_LICENSES.txt: the licenses of the code inside it
+# require those notices to go with it. It needs no Python, but likely needs a
 # glibc as new as this machine's. The first time it runs, it unpacks itself into
 # ~/.cache/motherlode/app/<version and build time>; later runs start from there.
 # Folders left by older builds can be deleted.
@@ -60,7 +65,18 @@ PATH="$PWD/build/venv/bin:$PATH" PYTHONPATH="$PWD/src" build/venv/bin/python -m 
     --nofollow-import-to=pytest --nofollow-import-to='*.tests' \
     "${SKIP[@]}" \
     --output-dir=build/nuitka --output-filename=motherlode.bin \
+    --report=build/nuitka/report.xml \
     --jobs="$JOBS" --low-memory src/motherlode
 
 mv build/nuitka/motherlode.bin build/motherlode
-echo "Built build/motherlode"
+
+# The notices of everything bundled. This fails if a library came from somewhere
+# it doesn't know, rather than leaving that library out.
+build/venv/bin/python scripts/third_party_licenses.py \
+    build/nuitka/report.xml build/nuitka/motherlode.dist build/THIRD_PARTY_LICENSES.txt
+cp LICENSE build/LICENSE
+
+VERSION=${STAMP%-*}
+NAME="motherlode-$VERSION-linux-$(uname -m)"
+tar -czf "build/$NAME.tar.gz" --transform="s,^,$NAME/," -C build motherlode LICENSE THIRD_PARTY_LICENSES.txt
+echo "Built build/motherlode and build/$NAME.tar.gz"

@@ -144,7 +144,9 @@ In `src/motherlode`:
 
 `scripts/build_standalone.sh` compiles the processor version with Nuitka into one
 executable, `build/motherlode`, which runs without Python. The top of the script
-says what it needs.
+says what it needs. To give the program to anyone, hand out
+`build/motherlode-<version>-linux-<arch>.tar.gz`, which also holds `LICENSE`
+and `THIRD_PARTY_LICENSES.txt`, the notices the bundled code's licenses require.
 
 ## Work on it
 
@@ -154,3 +156,26 @@ says what it needs.
 .venv/bin/python examples/minelib_bz.py newman1
 .venv/bin/python -m motherlode.bz_network newman1 --help
 ```
+
+## License
+
+Motherlode is dual licensed.
+
+- **Open source:** the [GNU Affero General Public License v3.0](LICENSE)
+  (`AGPL-3.0-only`). You may use, change and share it under those terms. If you
+  change it and let people use it over a network, you must offer them your
+  source code under the same license.
+- **Commercial:** if you want to use Motherlode in software or services you
+  don't release under the AGPL, you can buy a commercial license from Epigraph Solutions instead.
+  Contact [brendanvr@epigraph-solutions.com](mailto:brendanvr@epigraph-solutions.com) to discuss terms.
+
+Copyright © 2026 Brendan van Rooyen trading as Epigraph Solutions.
+
+The optional GPU version uses NVIDIA CUDA, which is not part of Motherlode and is
+licensed separately under NVIDIA's own terms.
+
+### Contributing
+
+Because Motherlode is also licensed commercially, contributions can only be
+accepted from people who agree to a Contributor License Agreement. It lets the
+contribution be released under both licenses. See [CONTRIBUTING.md](CONTRIBUTING.md).

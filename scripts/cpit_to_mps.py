@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Write a MineLib CPIT instance as a free-format MPS file (pure Python).
 
 Formulation ("by" variables): x[b,t] = 1 if block b has been mined by the end

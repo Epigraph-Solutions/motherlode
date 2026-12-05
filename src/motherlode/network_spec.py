@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Problem files for ``bz_network.py``: a JSON description of a pit, its
 destinations and the processing network after it, and its translation into
 the arrays and dataclasses ``build_network_lp`` takes.

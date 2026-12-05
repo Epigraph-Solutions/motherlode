@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Randomised TopoSort passes for ``rounding.best_schedule``.
 
     python -m motherlode.workers.topo_worker job.pickle seed [seed ...] > best.pickle

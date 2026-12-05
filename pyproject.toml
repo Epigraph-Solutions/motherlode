@@ -7,6 +7,9 @@ name = "motherlode"
 dynamic = ["version"]
 description = "Open-pit mine scheduling with stockpiles and a processing network, and a page to draw and solve problems"
 readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "Brendan van Rooyen" }]
 requires-python = ">=3.11"
 classifiers = [
     "Operating System :: POSIX :: Linux",

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Solve one MIP with HiGHS, for ``rounding.polish``.
 
     python -m motherlode.workers.mip_worker < problem.pickle > result.pickle

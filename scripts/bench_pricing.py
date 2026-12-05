@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Benchmark BZ pricing solvers on a MineLib CPIT instance.
 
     python scripts/bench_pricing.py zuck_large [--solvers ortools,gpu] [--timeout 600]

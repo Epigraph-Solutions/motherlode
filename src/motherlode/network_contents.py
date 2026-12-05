@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Brendan van Rooyen trading as Epigraph Solutions
+# SPDX-License-Identifier: AGPL-3.0-only
 """Contents: what materials carry besides their tonnes (Fe, silica, ...), and
 steps that change both, as a plain ``bz_network.Network``.
 
