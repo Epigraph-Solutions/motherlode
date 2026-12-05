@@ -1,6 +1,6 @@
 # Motherlode
 
-![alt text](motherlode_logo.png)
+![Motherlode logo](https://raw.githubusercontent.com/Epigraph-Solutions/motherlode/main/motherlode_logo.png)
 
 Plans open-pit mines: which blocks to dig, when, and where to send them. It can
 model stockpiles, a network of transportation steps, plants and paths you
@@ -12,11 +12,13 @@ Epigraph Solutions.
 
 ## Install
 
-You need **Linux** and **Python 3.11 or newer**. From this folder:
+You need **Linux** and **Python 3.11 or newer**. Install Motherlode from PyPI
+into a virtual environment of its own:
 
 ```
-python3 -m venv .venv
-.venv/bin/pip install .
+python3 -m venv ~/motherlode-env
+~/motherlode-env/bin/pip install motherlode
+~/motherlode-env/bin/motherlode
 ```
 
 That runs everything on the processor. If you have an NVIDIA graphics card whose
@@ -24,11 +26,14 @@ driver supports CUDA 13 (`nvidia-smi` shows the version), use this as the second
 line instead:
 
 ```
-.venv/bin/pip install ".[cuda13]"
+~/motherlode-env/bin/pip install "motherlode[cuda13]"
 ```
 
 The GPU version downloads several GB. Its pit solver is compiled the first time
 you use it, which also needs `g++` (`sudo apt install g++` on Ubuntu).
+
+To work on Motherlode itself, install it from a copy of this repository
+instead: see [Work on it](#work-on-it).
 
 ## Add a mine
 
@@ -151,6 +156,9 @@ and `THIRD_PARTY_LICENSES.txt`, the notices the bundled code's licenses require.
 ## Work on it
 
 ```
+git clone https://github.com/Epigraph-Solutions/motherlode.git
+cd motherlode
+python3 -m venv .venv
 .venv/bin/pip install -e ".[dev,examples]"
 .venv/bin/pytest
 .venv/bin/python examples/minelib_bz.py newman1
@@ -161,7 +169,7 @@ and `THIRD_PARTY_LICENSES.txt`, the notices the bundled code's licenses require.
 
 Motherlode is dual licensed.
 
-- **Open source:** the [GNU Affero General Public License v3.0](LICENSE)
+- **Open source:** the [GNU Affero General Public License v3.0](https://github.com/Epigraph-Solutions/motherlode/blob/main/LICENSE)
   (`AGPL-3.0-only`). You may use, change and share it under those terms. If you
   change it and let people use it over a network, you must offer them your
   source code under the same license.
@@ -178,4 +186,4 @@ licensed separately under NVIDIA's own terms.
 
 Because Motherlode is also licensed commercially, contributions can only be
 accepted from people who agree to a Contributor License Agreement. It lets the
-contribution be released under both licenses. See [CONTRIBUTING.md](CONTRIBUTING.md).
+contribution be released under both licenses. See [CONTRIBUTING.md](https://github.com/Epigraph-Solutions/motherlode/blob/main/CONTRIBUTING.md).

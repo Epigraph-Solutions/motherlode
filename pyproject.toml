@@ -14,7 +14,6 @@ requires-python = ">=3.11"
 classifiers = [
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Private :: Do Not Upload",  # PyPI refuses it; remove to publish there
 ]
 dependencies = [
     "highspy>=1.14",
@@ -28,6 +27,11 @@ dependencies = [
 cuda13 = ["jaddle[cuda13]>=0.4", "jax>=0.10", "nvidia-cuda-nvcc>=13,<14"]
 examples = ["jaddle>=0.4", "jax>=0.10", "matplotlib>=3.8"]
 dev = ["jaddle>=0.4", "jax>=0.10", "pytest>=8"]
+
+[project.urls]
+Homepage = "https://github.com/Epigraph-Solutions/motherlode"
+Source = "https://github.com/Epigraph-Solutions/motherlode"
+Issues = "https://github.com/Epigraph-Solutions/motherlode/issues"
 
 [project.scripts]
 motherlode = "motherlode.cli:main"
