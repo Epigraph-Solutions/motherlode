@@ -18,3 +18,4 @@ __pycache__/
 *.html
 *.css
 !/src/motherlode/pages/**
+!motherlode_logo.png

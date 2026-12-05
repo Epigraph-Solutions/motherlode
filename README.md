@@ -1,5 +1,7 @@
 # Motherlode
 
+![alt text](motherlode_logo.png)
+
 Plans open-pit mines: which blocks to dig, when, and where to send them. It can
 model stockpiles, a network of transportation steps, plants and paths you
 might build, and limits on ore grade. You draw the problem on a web page that runs on your own
