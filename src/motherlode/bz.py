@@ -10,8 +10,8 @@ model, so it can run on real instances such as MineLib's (see
 index ``t * num_blocks + b``. Both of BZ's LPs, the max-flow pricing problem
 and the master, are LPs. Pricing uses an exact max flow, OR-Tools' or
 push-relabel on the GPU (see ``PeriodPricing``), and the master is solved with
-HiGHS. With a graphics card that JAX can use, Jaddle races HiGHS on the master
-(see ``solve_lp``). Jaddle and JAX are only imported for that, and for
+HiGHS. With a graphics card, Jaddle (through JAX) races HiGHS on the master,
+or cuPDLPx solves it alone (see ``solve_lp``). Jaddle and JAX are only imported for that, and for
 ``MaxClosure``: without them everything runs on the processor.
 """
 
@@ -45,6 +45,13 @@ def jax_gpu():
         return jax.devices("gpu")[0]
     except RuntimeError:
         return None
+
+
+def has_cupdlpx():
+    """Whether cuPDLPx is installed."""
+    from importlib.util import find_spec
+
+    return find_spec("cupdlpx") is not None
 
 
 def free_jaddle():
@@ -1138,18 +1145,24 @@ def scale_lp(lp):
     return scaled, cols, size * rows
 
 
-MASTER_DEVICES = ("auto", "cpu", "gpu")
+MASTER_DEVICES = ("auto", "cpu", "gpu", "cupdlpx")
 
 
 def master_device(name):
-    """Where Jaddle runs the master, as ``solve_lp`` takes it: JAX's graphics
-    card, or ``None`` for HiGHS alone on the processor ("cpu", and "auto" when
-    there is no card Jaddle can use). Raises ``ValueError`` if ``name`` isn't
-    one, or there is no such device."""
+    """Where the master is solved, as ``solve_lp`` takes it: JAX's graphics
+    card for Jaddle ("gpu"), "cupdlpx" for cuPDLPx, or ``None`` for HiGHS alone
+    on the processor ("cpu", and "auto" when there is no card Jaddle can use).
+    Raises ``ValueError`` if ``name`` isn't one, or there is no such device."""
     if name not in MASTER_DEVICES:
         raise ValueError(f"unknown master device {name!r}")
     if name == "cpu":
         return None
+    if name == "cupdlpx":
+        if not has_cupdlpx():
+            raise ValueError("cuPDLPx, which solves it there, isn't installed")
+        if gpu_problem():
+            raise ValueError(gpu_problem())
+        return "cupdlpx"
     device = jax_gpu()
     if device is None and name == "gpu":
         raise ValueError("no graphics card that JAX can use was found" if has_jaddle() else
@@ -1181,24 +1194,29 @@ def solve_lp(lp, crossover=False, device="auto", info=None, **options):
     ``options`` only ``max_seconds`` applies. With a graphics card, Jaddle on
     it and HiGHS on the processor race (``jl.solve_concurrent``) and the first
     converged solution is used; ``options`` go to Jaddle, but ``max_seconds``
-    bounds both. Raises ``RuntimeError`` if neither converges.
+    bounds both. With "cupdlpx", cuPDLPx solves it alone on the graphics card
+    (see ``_solve_cupdlpx``). Raises ``RuntimeError`` if neither converges.
 
-    ``info``: a dict to be given the ``"winner"``, "jaddle" or "highs", and
+    ``info``: a dict to be given the ``"winner"``, "jaddle", "cupdlpx" or
+    "highs", and
     whether it was ``"raced"``.
 
     Jaddle presolves, so it can't be warm-started and doesn't see the LP's own
     shape. HiGHS always ends at a vertex. ``crossover``: take Jaddle's solution
-    to a vertex too, for an exact solution and duals."""
-    if isinstance(device, str):
+    to a vertex too, for an exact solution and duals (cuPDLPx's is never
+    crossed over)."""
+    if isinstance(device, str) and device != "cupdlpx":
         device = master_device(device)
     scaled, cols, rows = scale_lp(lp)
     if device is None:
         solution, winner = linear.solve_highs(scaled, options.get("max_seconds")), "highs"
+    elif device == "cupdlpx":
+        solution, winner = _solve_cupdlpx(scaled, options), "cupdlpx"
     else:
         with jax_device(device):
             solution, winner = _race(scaled, crossover, options)
     if info is not None:
-        info.update(winner=winner, raced=device is not None)
+        info.update(winner=winner, raced=device not in (None, "cupdlpx"))
     return linear.Solution(
         primal=cols * solution.primal,
         dual_ineq=rows * solution.dual_ineq[: len(rows)],
@@ -1226,6 +1244,36 @@ def _race(scaled, crossover, options):
             primal = np.asarray(solution.primal, dtype=np.float64)
     dual = np.asarray(solution.dual_ineq, dtype=np.float64)
     return linear.Solution(primal=primal, dual_ineq=dual, dual_eq=np.zeros(0)), result["winner"]
+
+
+def _solve_cupdlpx(scaled, options):
+    """cuPDLPx alone on ``scaled``. Of ``options``, ``max_seconds`` bounds
+    it, and the tightest of the ``*_tolerance`` ones is its relative
+    tolerance. Raises ``RuntimeError`` if it doesn't converge."""
+    import cupdlpx
+
+    tolerance = min([v for k, v in options.items() if k.endswith("_tolerance")] or [1e-7])
+    model = cupdlpx.Model(
+        objective_vector=scaled.c,
+        constraint_matrix=sp.csr_matrix(scaled.A_ineq),
+        constraint_lower_bound=None,
+        constraint_upper_bound=scaled.b_ineq,
+        variable_lower_bound=scaled.lower_bounds,
+        variable_upper_bound=scaled.upper_bounds,
+    )
+    model.setParams(verbose=False, eps_optimal_relative=tolerance, eps_feasible_relative=tolerance)
+    if options.get("max_seconds") is not None:
+        model.setParams(time_sec_limit=float(options["max_seconds"]))
+    model.optimize()
+    if model.Status != cupdlpx.PDLP.OPTIMAL:
+        m, n = scaled.A_ineq.shape
+        raise RuntimeError(f"cuPDLPx didn't solve an LP with {n:,} columns and {m:,} rows ({model.StatusName})")
+    # cuPDLPx's duals have HiGHS' signs.
+    return linear.Solution(
+        primal=np.asarray(model.X, dtype=np.float64),
+        dual_ineq=-np.asarray(model.Pi, dtype=np.float64),
+        dual_eq=np.zeros(0),
+    )
 
 
 def relabel(labels):

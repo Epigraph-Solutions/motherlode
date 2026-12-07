@@ -14,6 +14,7 @@ import zipfile
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 
 from motherlode import network_spec, paths
 
@@ -888,3 +889,21 @@ def test_page(home):
     finally:
         server.terminate()
         server.wait(20)
+
+
+def test_cupdlpx_master():
+    """cuPDLPx gives HiGHS' solution and duals."""
+    pytest.importorskip("cupdlpx")
+    from motherlode import bz, linear
+
+    try:
+        bz.master_device("cupdlpx")
+    except ValueError as error:
+        pytest.skip(str(error))
+    lp = linear.LP(np.array([-1.0, -1.0]), None, None, sp.csr_matrix([[1.0, 2.0], [3.0, 1.0]]),
+                   np.array([4.0, 6.0]), np.zeros(2), np.full(2, np.inf))
+    info = {}
+    solution = bz.solve_lp(lp, device="cupdlpx", info=info, max_seconds=60)
+    assert info == {"winner": "cupdlpx", "raced": False}
+    np.testing.assert_allclose(solution.primal, [1.6, 1.2], atol=1e-4)
+    np.testing.assert_allclose(solution.dual_ineq, [0.4, 0.2], atol=1e-4)

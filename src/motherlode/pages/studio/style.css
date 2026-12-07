@@ -52,7 +52,7 @@ button { cursor: pointer; }
 header { grid-area: top; display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; }
 header .brand { font-weight: 700; letter-spacing: -.01em; font-size: 16px; display: flex; gap: 8px; align-items: center; margin-right: 6px; white-space: nowrap; }
 header .brand img { width: 34px; height: auto; }
-:root[data-theme="dark"] header .brand img { background: #fff; border-radius: 6px; padding: 3px; width: 38px; }  /* as for the credit logos */
+:root[data-theme="dark"] header .brand img { background: #fff; border-radius: 6px; padding: 3px; width: 38px; }  /* the logo's dark blues need a light ground */
 #name { border: 1px solid transparent; border-radius: 8px; background: none; padding: 5px 9px; font-weight: 600; min-width: 80px; flex: 0 1 260px; width: auto; }
 #name:hover { border-color: var(--line); }
 #dirty { color: var(--faint); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -300,12 +300,6 @@ dialog .list { margin-top: 10px; }
 /* Who made it, at the foot of the left panel */
 #left { display: flex; flex-direction: column; padding-bottom: 0; }
 #left > * { flex: none; }
-.credit { margin: auto -12px 0; padding: 9px 12px; position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; line-height: 1.2; color: var(--muted); }
-.credit > * { display: flex; align-items: center; gap: 7px; color: inherit; text-decoration: none; opacity: .85; }
-.credit > :hover { opacity: 1; }
-.credit small { display: block; font-size: 10px; color: var(--faint); }
-.credit img { height: 26px; width: auto; }
-:root[data-theme="dark"] .credit img { background: #fff; border-radius: 6px; padding: 2px; }  /* the logos' dark blues need a light ground */
 
 /* How a step changes tonnes and contents. */
 table.rates { border-collapse: collapse; width: 100%; margin: 4px 0; }

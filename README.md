@@ -7,9 +7,6 @@ model stockpiles, a network of transportation steps, plants and paths you
 might build, and limits on ore grade. You draw the problem on a web page that runs on your own
 computer, press **Solve**, and look at the schedule.
 
-The GPU version is powered by [Jaddle](https://github.com/BrendanVR/Jaddle), from
-Epigraph Solutions.
-
 ## Install
 
 You need **Linux** and **Python 3.11 or newer**. Install Motherlode from PyPI
@@ -70,9 +67,10 @@ You can also put the unzipped files in that folder yourself and reload the page.
 OR-Tools on the processor if not.
 
 **Master solver** sets how the master problem is solved. On the *processor*, HiGHS
-solves it. On the *graphics card*, Jaddle solves it there while HiGHS races it on the
-processor, and the first to finish is used. *Automatic* uses the graphics card if it
-can. Jaddle comes with the GPU version only.
+solves it. On the *graphics card (Jaddle)*, Jaddle solves it there while HiGHS races it
+on the processor, and the first to finish is used. On the *graphics card (cuPDLPx)*,
+cuPDLPx solves it alone on the graphics card. *Automatic* uses the graphics card
+(Jaddle) if it can. Jaddle and cuPDLPx come with the GPU version only.
 
 ## Blocks that can never pay
 

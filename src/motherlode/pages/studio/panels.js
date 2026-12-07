@@ -10,10 +10,6 @@ function icon(kind) {
   const shape = { d: () => rect("dest"), m: () => rect("mat", false, 8, 28, 9), h: () => s("path", { d: "M22 3L37 23H7Z", style: style("mat") }), p: () => rect("proc"), w: () => rect("work"), s: () => rect("sink", false, 10, 24), o: () => rect("opt", true) }[kind]();
   return s("svg", { viewBox: "0 0 44 26", "aria-hidden": "true" }, shape);
 }
-// Kept as one element, so the logos don't flicker when the panel is redrawn.
-const credit = h("footer", { class: "credit" },
-  h("a", { href: "https://github.com/BrendanVR/Jaddle", target: "_blank", rel: "noopener", title: "Powered by Jaddle" }, h("img", { src: "/studio/jaddle.png", alt: "" }), h("span", {}, h("small", {}, "Powered by"), "Jaddle")),
-  h("a", { href: "https://www.epigraph-solutions.com", target: "_blank", rel: "noopener", title: "Epigraph Solutions" }, h("img", { src: "/studio/epigraph.png", alt: "" }), h("span", {}, "Epigraph", h("br"), "Solutions")));
 function renderLeft() {
   const add = (name, ic, title, f) => h("button", { title, onclick: () => {
     const [x, y] = viewCenter();
@@ -68,8 +64,7 @@ function renderLeft() {
     h("h2", {}, "Investments", plus("Add an investment: capacity that can be bought", newInvestment)),
     rows("investments", (i) => short(valueOf("investments", i.id, "capex", i.capex))),
     h("h2", {}, "Grade targets", plus("Add a grade target: limits on the average grade of a feed", newBlend)),
-    rows("blends", (b) => [typeof b.lower === "number" && `≥ ${b.lower}`, typeof b.upper === "number" && `≤ ${b.upper}`].filter(Boolean).join(", ")),
-    credit);
+    rows("blends", (b) => [typeof b.lower === "number" && `≥ ${b.lower}`, typeof b.upper === "number" && `≤ ${b.upper}`].filter(Boolean).join(", ")));
 }
 function renderTop() {
   if (document.activeElement !== $("#name")) $("#name").value = spec.name || "";
@@ -323,7 +318,7 @@ function problemPanel() {
     section("How to solve it",
       selectField("Precision", [["accurate", "Accurate"], ["crude", "Quick"]], () => v.precision, (x) => { v.precision = x; }, "Quick suits big pits, but may break limits a little.", false),
       selectField("Pit solver", [["auto", "Automatic"], ["ortools", "Processor"], ["gpu", "Graphics card"]], () => v.max_flow, (x) => { v.max_flow = x; }, "Automatic uses the graphics card if it can, else the processor.", false),
-      selectField("Master solver", [["auto", "Automatic"], ["cpu", "Processor"], ["gpu", "Graphics card"]], () => v.master, (x) => { v.master = x; }, "On the processor, HiGHS solves the master problem. On the graphics card, Jaddle races HiGHS and the first to finish is used. Automatic uses the graphics card if it can.", false),
+      selectField("Master solver", [["auto", "Automatic"], ["cpu", "Processor"], ["gpu", "Graphics card (Jaddle)"], ["cupdlpx", "Graphics card (cuPDLPx)"]], () => v.master, (x) => { v.master = x; }, "On the processor, HiGHS solves the master problem. With Jaddle, Jaddle on the graphics card races HiGHS and the first to finish is used; with cuPDLPx, cuPDLPx solves it alone on the graphics card. Automatic uses the graphics card (Jaddle) if it can.", false),
       checkField("Leave out blocks that can never pay", () => v.pit_limit, (x) => { v.pit_limit = x; }, "Finds the ultimate pit first and plans only with its blocks. The best plan is worth the same, and the problem can be much smaller."),
       checkField("Make a block schedule", () => v.schedule, (x) => { v.schedule = x; }, "Gives each block one period. The LP alone may split blocks across periods."),
       h("div", { class: "two" }, intField("Extra random tries", () => v.restarts, (x) => { v.restarts = x; }, "restarts", 0, 10000), intField("Most build plans to solve", () => v.max_solves, (x) => { v.max_solves = x; }, "max_solves", 1, 10000)),

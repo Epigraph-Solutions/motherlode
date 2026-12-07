@@ -24,7 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # nvcc compiles the GPU max-closure solver the first time it is used.
-cuda13 = ["jaddle[cuda13]>=0.4", "jax>=0.10", "nvidia-cuda-nvcc>=13,<14"]
+cuda13 = ["cupdlpx>=0.4", "jaddle[cuda13]>=0.4", "jax>=0.10", "nvidia-cuda-nvcc>=13,<14"]
 examples = ["jaddle>=0.4", "jax>=0.10", "matplotlib>=3.8"]
 dev = ["jaddle>=0.4", "jax>=0.10", "pytest>=8"]
 

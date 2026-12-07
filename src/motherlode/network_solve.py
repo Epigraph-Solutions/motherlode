@@ -177,7 +177,7 @@ def solve(path, out=None):
     from motherlode import rounding_network
 
     # Jaddle solves the master only on a graphics card, so it isn't loaded for the processor.
-    if settings["master"] != "cpu" and bz.has_jaddle():
+    if settings["master"] not in ("cpu", "cupdlpx") and bz.has_jaddle():
         import jaddle.jaddle_optimisers as jo
 
         jo.configure_jax("float32" if crude else "float64")
@@ -200,6 +200,7 @@ def solve(path, out=None):
         raise SystemExit(f"The master problem can't be run there: {error}.\n"
                          "Set the master solver to Automatic or Processor instead.")
     print("Master solver: HiGHS on the processor" if device is None else
+          "Master solver: cuPDLPx on the graphics card" if device == "cupdlpx" else
           "Master solver: Jaddle on the graphics card, racing HiGHS on the processor")
     tolerance["device"] = device
 
