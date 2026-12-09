@@ -4,4 +4,4 @@
 processing network, rounding to block schedules, and a page to draw and solve
 problems (run ``motherlode``)."""
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
