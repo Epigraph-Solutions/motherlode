@@ -1224,26 +1224,73 @@ def solve_lp(lp, crossover=False, device="auto", info=None, **options):
     )
 
 
+# Jaddle's tolerances when its solution is crossed over: crossover only needs
+# a point near the optimal vertex, so a tighter PDLP solve buys little.
+CROSSOVER_TOLERANCE = 1e-4
+
+
 def _race(scaled, crossover, options):
-    """Jaddle against HiGHS on ``scaled``: the solution and the winner."""
+    """Jaddle against HiGHS on ``scaled``: the solution and the winner.
+
+    Like ``jl.solve_concurrent``, but with ``crossover`` Jaddle's leg crosses
+    its solution over to a vertex before it finishes, so it wins only if
+    Jaddle and its crossover beat HiGHS's interior point method and its
+    crossover. Its tolerances are then loosened to ``CROSSOVER_TOLERANCE``,
+    and it counts as converged only if the crossover does. The first leg to
+    converge wins; the other is cancelled (Jaddle at its next chunk, HiGHS
+    at once) and isn't waited for, though Jaddle's crossover, which can't be
+    cancelled, runs to its end in the background."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    import threading
+
     import jaddle.jaddle_linear as jl
 
     model = jl.LP(**vars(scaled))
-    result = jl.solve_concurrent(model, run_crossover=True, **options)
-    if not result["converged"]:
-        legs = ", ".join(f"{name}: {leg['stop_reason']}" for name, leg in result["legs"].items())
+    options = dict(options)
+    if crossover:
+        options = {k: max(v, CROSSOVER_TOLERANCE) if k.endswith("_tolerance") else v for k, v in options.items()}
+    ipm_options = {"solver": "ipm", "run_crossover": "on"}
+    if options.get("max_seconds") is not None:
+        ipm_options["time_limit"] = float(options["max_seconds"])
+    ipm = jl._highs_model(jl._highs_model(model).getLp(), ipm_options)
+    ipm.HandleUserInterrupt = True  # without it cancelSolve() does nothing
+    cancel = threading.Event()
+
+    def accepted(name, leg):
+        if name == "highs" or not jl._leg_accepted(leg):
+            return jl._leg_accepted(leg)
+        crossed = leg.get("crossover")
+        return not crossover or crossed is None or bool(crossed.get("converged"))
+
+    legs = {
+        "jaddle": lambda: jl.solve_with_presolve(model, run_crossover=crossover, cancel=cancel, **options),
+        "highs": lambda: jl._highs_ipm_leg(ipm),
+    }
+    pool = ThreadPoolExecutor(max_workers=len(legs))
+    futures = {pool.submit(leg): name for name, leg in legs.items()}
+    results, winner = {}, None
+    try:
+        pending = set(futures)
+        while pending and winner is None:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                name = futures[future]
+                results[name] = future.result()
+                if winner is None and accepted(name, results[name]):
+                    winner = name
+    finally:
+        cancel.set()
+        ipm.cancelSolve()
+        pool.shutdown(wait=False)
+    if winner is None:
+        reasons = ", ".join(f"{name}: {leg['stop_reason']}" for name, leg in results.items())
         m, n = scaled.A_ineq.shape
-        raise RuntimeError(f"No solver converged on an LP with {n:,} columns and {m:,} rows ({legs})")
-    solution = result["solution"]
+        raise RuntimeError(f"No solver converged on an LP with {n:,} columns and {m:,} rows ({reasons})")
+    result = results[winner]
     # Float64 even when Jaddle works in less.
     primal = np.asarray(result["highs_solution"]["col_value"], dtype=np.float64)
-    if crossover and result["winner"] == "jaddle":
-        crossed = jl.crossover(model, solution)
-        if crossed["converged"]:
-            solution = crossed["solution"]
-            primal = np.asarray(solution.primal, dtype=np.float64)
-    dual = np.asarray(solution.dual_ineq, dtype=np.float64)
-    return linear.Solution(primal=primal, dual_ineq=dual, dual_eq=np.zeros(0)), result["winner"]
+    dual = np.asarray(result["solution"].dual_ineq, dtype=np.float64)
+    return linear.Solution(primal=primal, dual_ineq=dual, dual_eq=np.zeros(0)), winner
 
 
 def _solve_cupdlpx(scaled, options):

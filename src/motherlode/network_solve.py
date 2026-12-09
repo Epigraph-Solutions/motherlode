@@ -269,7 +269,7 @@ def solve(path, out=None):
         print(f"{label}: {lp.n:,} block variables, {len(lp.g):,} flow and build variables, {len(lp.d):,} rows")
         begin = perf_counter()
         res = bzs.run_bz(lp, start_part if part is None else part, pricing, tolerance, gap_tolerance=gap_tolerance,
-                         crossover=False, exact_pricing=not crude, log=log)
+                         crossover=not crude, exact_pricing=not crude, log=log)
         res["violation"] = float(lp.violation(res["z"], res["u"]))
         print(f"BZ: {res['lower']:,.0f} (bound {res['upper']:,.0f}) in {perf_counter() - begin:.1f}s, "
               f"max violation {res['violation']:.1e}")

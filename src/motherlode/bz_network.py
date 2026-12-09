@@ -1192,7 +1192,7 @@ if __name__ == "__main__":
         print(f"{label}: {lp.n} block variables, {len(lp.g)} flow/build variables, {len(lp.d)} rows")
         start = perf_counter()
         result = bzs.run_bz(lp, start_part if part is None else part, pricing, MASTER_TOLERANCE,
-                            gap_tolerance=GAP_TOLERANCE, crossover=False, exact_pricing=ACCURATE)
+                            gap_tolerance=GAP_TOLERANCE, crossover=ACCURATE, exact_pricing=ACCURATE)
         print(f"BZ: {result['lower']:,.0f} (bound {result['upper']:,.0f}) in {perf_counter() - start:.1f}s, "
               f"max violation {lp.violation(result['z'], result['u']):.1e}")
         if args.highs == "always" or (args.highs == "auto" and lp.n <= 20_000):
