@@ -17,6 +17,7 @@ iteration.
 """
 
 import argparse
+import csv
 import gc
 import json
 import os
@@ -57,6 +58,29 @@ def plain(x):
     if isinstance(x, np.generic):
         x = x.item()
     return None if isinstance(x, float) and not np.isfinite(x) else x
+
+
+def write_blocks(path, problem, lp, z, blocks, named):
+    """The block schedule, one row per block, period and destination with a
+    share of the block: routes to one destination are added up. Blocks keep
+    their ids in the block model; periods count from 1."""
+    sent = lp.sent(z)  # (T, E, nB)
+    ids = list(problem.index["destinations"])
+    by_dest = np.zeros((sent.shape[0], len(ids), sent.shape[2]))
+    np.add.at(by_dest, (slice(None), problem.path_of), sent)
+    t, d, b = np.nonzero(by_dest > 1e-6)
+    order = np.lexsort((d, t, b))
+    t, d, b = t[order], d[order], b[order]
+    share = by_dest[t, d, b]
+    tmp = path.with_suffix(".csv.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["block", "x", "y", "z", "period", "destination", "destination_name", "share", "tonnes"])
+        for ti, di, bi, s in zip(t, d, b, share):
+            w.writerow([int(blocks.id[bi]), blocks.x[bi], blocks.y[bi], blocks.z[bi], int(ti) + 1, ids[di],
+                        named["destinations"].get(ids[di], ids[di]), round(float(s), 6),
+                        round(float(s * problem.tonnes[bi]), 3)])
+    tmp.replace(path)
 
 
 def schematic_data(problem, lp, z, u, upper, spent_by_period, builds, prices=None):
@@ -312,7 +336,8 @@ def solve(path, out=None):
         if schedule is not None:
             page["dig_time"] = np.round(schedule.dig_time()[page["dug_blocks"]], 6).tolist()
         bzs.write_viewer(out / f"{key}.html", page)
-        result["stages"][key] = dict(stage_data, page=f"{key}.html")
+        write_blocks(out / f"{key}_blocks.csv", problem, lp_w, z_w, blocks, named)
+        result["stages"][key] = dict(stage_data, page=f"{key}.html", blocks=f"{key}_blocks.csv")
         save()
 
     has_builds = bool(network.investments)
